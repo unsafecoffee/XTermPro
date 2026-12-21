@@ -24,7 +24,9 @@
 3. 打开 DMG 或解压 ZIP，把 **XTerm Pro** 拖到「应用程序」。
 4. 打开应用，按 `⌘T` 试用本地终端，或按 `⌘N` 添加 SSH 会话。首次连接请通过可信渠道核实主机指纹。
 
-> **签名说明**　v1.0.2 使用本机临时签名，尚未使用 Apple Developer ID 签名或公证。macOS 可能阻止打开下载的应用。可按下文从源码在本机构建，无需关闭系统安全保护。
+**已有用户**　从 v1.0.5 起可通过「XTerm Pro → 检查更新…」下载并安装新版。「设置 → 关于」可开启每日检查。安装前会创建本机加密恢复点，更新只替换应用包。旧版用户首次升级请退出应用后手动替换 `XTerm Pro.app`，保留数据目录。
+
+> **签名说明**　应用内更新独立验证签名。应用本身使用本机临时签名，尚未使用 Apple Developer ID 签名或公证。macOS 可能阻止打开下载的应用。可按下文从源码在本机构建，无需关闭系统安全保护。
 
 ## 日常操作
 
@@ -47,7 +49,7 @@
 
 ## 从源码构建
 
-在安装了 Swift 6 和 macOS SDK 的 Mac 上执行以下命令。可使用 Xcode 或 Command Line Tools。项目已附带 SwiftTerm，应用构建无需额外下载依赖。
+在安装了 Swift 6 和 macOS SDK 的 Mac 上执行以下命令。可使用 Xcode 或 Command Line Tools。项目已附带 SwiftTerm 和 Sparkle，应用构建无需额外下载依赖。
 
 ```sh
 git clone https://github.com/unsafecoffee/XTermPro.git

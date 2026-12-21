@@ -26,6 +26,10 @@ verify_app() {
     plutil -lint "$bundle/Contents/Info.plist"
     cmp Scripts/Info.plist "$bundle/Contents/Info.plist"
     codesign --verify --deep --strict --all-architectures "$bundle"
+    local framework="$bundle/Contents/Frameworks/Sparkle.framework"
+    test -x "$framework/Sparkle"
+    for arch in arm64 x86_64; do lipo "$framework/Sparkle" -verify_arch "$arch"; done
+    codesign --verify --deep --strict --all-architectures "$framework"
     for bin in XTermPro XTPPrompt; do
         local exe="$bundle/Contents/MacOS/$bin"
         for arch in arm64 x86_64; do lipo "$exe" -verify_arch "$arch"; done
@@ -40,9 +44,13 @@ verify_app() {
     done
     cmp LICENSE "$bundle/Contents/Resources/XTermPro-LICENSE.txt"
     cmp Vendor/SwiftTerm-LICENSE.txt "$bundle/Contents/Resources/SwiftTerm-LICENSE.txt"
+    cmp Vendor/Sparkle-LICENSE.txt "$bundle/Contents/Resources/Sparkle-LICENSE.txt"
     cmp THIRD_PARTY_NOTICES.md "$bundle/Contents/Resources/THIRD_PARTY_NOTICES.md"
     cmp Docs/使用手册.md "$bundle/Contents/Resources/Guide.md"
     cmp Docs/Guide.en.md "$bundle/Contents/Resources/Guide.en.md"
+    for artwork in Sources/Wallpapers/*.png; do
+        cmp "$artwork" "$bundle/Contents/Resources/Wallpapers/$(basename "$artwork")"
+    done
     cmp "$bundle/Contents/MacOS/XTermPro" "dist/$app/Contents/MacOS/XTermPro"
     cmp "$bundle/Contents/MacOS/XTPPrompt" "dist/$app/Contents/MacOS/XTPPrompt"
 }

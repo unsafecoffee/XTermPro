@@ -349,7 +349,8 @@ final class LogStream {
 final class Journal: ObservableObject {
     var key: Data
     private let defaultRoot: URL
-    var root: URL {
+    var root: URL { resolveRoot(for: prefs) }
+    func resolveRoot(for prefs: Preferences) -> URL {
         prefs["log.path"].nilIfEmpty.map { URL(fileURLWithPath: $0.expandedPath) } ?? defaultRoot
     }
     private let options: Guarded<Preferences>

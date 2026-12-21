@@ -24,7 +24,9 @@ XTerm Pro requires **macOS 14 or later**. Both downloads support Apple Silicon a
 3. Mount the DMG or extract the ZIP. Drag **XTerm Pro** to Applications.
 4. The app starts in Simplified Chinese. Press `⌘,`, open **通用** (General), and select **English**. Press `⌘T` to try a local shell or `⌘N` to save an SSH session. Verify the host fingerprint over a trusted channel before connecting.
 
-> **Signing**  v1.0.2 uses an ad hoc signature. It has no Apple Developer ID signature or notarization. macOS may block a downloaded copy. You can build locally using the instructions below without disabling system protections.
+**Existing users**  Starting with v1.0.5, use **XTerm Pro → Check for Updates…** to download and install new versions. Daily checks are optional in Settings → About. An update creates a local encrypted recovery point and replaces only the app bundle. For an earlier version, quit and manually replace `XTerm Pro.app` once. Keep the application support directory.
+
+> **Signing**  In-app updates verify a separate update signature. The app uses an ad hoc signature. It has no Apple Developer ID signature or notarization. macOS may block a downloaded copy. You can build locally using the instructions below without disabling system protections.
 
 ## Everyday workflows
 
@@ -47,7 +49,7 @@ Nested SSH sessions and containers do not change the host that handles file tran
 
 ## Build from source
 
-Install Xcode or Command Line Tools with Swift 6 and the macOS SDK. SwiftTerm is included in the source tree. Building the app does not require a package download.
+Install Xcode or Command Line Tools with Swift 6 and the macOS SDK. SwiftTerm and Sparkle are included in the source tree. Building the app does not require a package download.
 
 ```sh
 git clone https://github.com/unsafecoffee/XTermPro.git

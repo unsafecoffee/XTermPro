@@ -100,15 +100,15 @@ struct RestoreSheet: View {
 }
 struct ArchivePanel: View {
     @ObservedObject var desk: Desk
-    @ObservedObject var store: Catalog
+    @ObservedObject var draft: SettingsDraft
     @ObservedObject var manager: ArchiveManager
     @Local var password = ""
     @Local var repeated = ""
     @Local var encrypted = false
     @Local var remember = false
     @Local var error = ""
-    @Local var time = ""
-    var parts: Set<ArchivePart> { store.prefs.archiveParts }
+    var backupRoot: URL { manager.resolveBackupRoot(for: draft.prefs) }
+    var parts: Set<ArchivePart> { draft.prefs.archiveParts }
     var requires: Bool { parts.contains(where: \.secret) }
     var protection: Bool { encrypted || requires }
     var body: some View {
@@ -119,7 +119,7 @@ struct ArchivePanel: View {
                     parts: Binding(
                         get: { parts },
                         set: { value in
-                            store.set(
+                            draft.set(
                                 "backup.sections",
                                 ArchivePart.allCases.filter { value.contains($0) }.map(\.rawValue).joined(
                                     separator: ","))
@@ -153,6 +153,12 @@ struct ArchivePanel: View {
                         )
                     ).font(.caption).foregroundStyle(Color.muted)
                 }
+                Text(
+                    L(
+                        "手动备份和恢复单独执行。自动备份设置在点「完成」后生效。",
+                        "Manual backup and restore run separately. Click Done to apply automatic backup settings.")
+                )
+                .font(.caption).foregroundStyle(Color.muted)
                 if !error.isEmpty { Hint(error, warning: true) }
                 if !manager.report.isEmpty { Hint(manager.report, warning: manager.issue) }
                 HStack {
@@ -170,28 +176,28 @@ struct ArchivePanel: View {
             }
             schedule
             sync
-        }.onAppear { time = store.prefs["backup.time"] }
+        }
     }
     var schedule: some View {
         Card(L("自动备份", "Automatic backups")) {
             HStack {
-                Picker(L("周期", "Schedule"), selection: store.choice("backup.frequency")) {
+                Picker(L("周期", "Schedule"), selection: draft.choice("backup.frequency")) {
                     Text(L("仅手动", "Manual")).tag("manual")
                     Text(L("每天", "Daily")).tag("daily")
                     Text(L("每周", "Weekly")).tag("weekly")
                     Text(L("每月", "Monthly")).tag("monthly")
                 }.frame(width: 185)
-                if store.prefs["backup.frequency"] != "manual" {
-                    if store.prefs["backup.frequency"] == "weekly" {
-                        Picker("", selection: store.choice("backup.weekday")) {
+                if draft.prefs["backup.frequency"] != "manual" {
+                    if draft.prefs["backup.frequency"] == "weekly" {
+                        Picker("", selection: draft.choice("backup.weekday")) {
                             let days = L("日一二三四五六", "SMTWTFS").map { String($0) }
                             ForEach(1...7, id: \.self) { i in
                                 Text(Language.english ? Calendar.current.weekdaySymbols[i - 1] : "周" + days[i - 1]).tag(
                                     String(i))
                             }
                         }.labelsHidden().frame(width: 109)
-                    } else if store.prefs["backup.frequency"] == "monthly" {
-                        Picker("", selection: store.choice("backup.day")) {
+                    } else if draft.prefs["backup.frequency"] == "monthly" {
+                        Picker("", selection: draft.choice("backup.day")) {
                             ForEach(1...31, id: \.self) { i in Text(L("\(i) 日", "Day \(i)")).tag(String(i)) }
                         }.labelsHidden().frame(width: 88)
                     }
@@ -201,38 +207,38 @@ struct ArchivePanel: View {
                             get: {
                                 let fmt = DateFormatter()
                                 fmt.dateFormat = "HH:mm"
-                                return fmt.date(from: store.prefs["backup.time"]) ?? Date()
-                            }, set: { store.set("backup.time", $0.stamp("HH:mm")) }),
+                                return fmt.date(from: draft.prefs["backup.time"]) ?? Date()
+                            }, set: { draft.set("backup.time", $0.stamp("HH:mm")) }),
                         displayedComponents: [.hourAndMinute]
                     ).labelsHidden()
                 }
                 Spacer()
-                let count = store.prefs.number("backup.count", 1...365)
+                let count = draft.prefs.number("backup.count", 1...365)
                 Stepper(
                     L("保留 \(count) 份", "Keep \(count)"),
-                    value: Binding(get: { count }, set: { store.set("backup.count", String($0)) }), in: 1...365)
+                    value: Binding(get: { count }, set: { draft.set("backup.count", String($0)) }), in: 1...365)
             }
             Toggle(
                 L("修改会话、分组或公共凭据后备份", "Back up after host, group or identity changes"),
-                isOn: store.flag("backup.changes"))
-            Toggle(L("升级时保留上版数据快照", "Save a snapshot on version change"), isOn: store.flag("backup.upgrade"))
+                isOn: draft.flag("backup.changes"))
+            Toggle(L("升级时保留上版数据快照", "Save a snapshot on version change"), isOn: draft.flag("backup.upgrade"))
             HStack {
-                Text(manager.backupRoot.path).lineLimit(1).truncationMode(.middle).foregroundStyle(Color.muted)
+                Text(backupRoot.path).lineLimit(1).truncationMode(.middle).foregroundStyle(Color.muted)
                     .textSelection(.enabled)
                 Spacer()
                 Button(L("更改目录…", "Change folder…")) {
-                    if let url = Dialog.files(folders: true).first { store.set("backup.path", url.path) }
+                    if let url = Dialog.files(folders: true).first { draft.set("backup.path", url.path) }
                 }.buttonStyle(IceButton(compact: true))
-                Tool("folder", L("显示目录", "Show folder")) { reveal(manager.backupRoot) }
-                Tool("arrow.counterclockwise", L("恢复默认位置", "Use default location")) { store.set("backup.path", "") }
+                Tool("folder", L("显示目录", "Show folder")) { reveal(backupRoot) }
+                Tool("arrow.counterclockwise", L("恢复默认位置", "Use default location")) { draft.set("backup.path", "") }
             }
             HStack {
-                let set = store.secrets.backupPassword != nil
+                let set = draft.backupPassword != nil
                 Text(set ? L("已设置自动备份密码", "Automatic password set") : L("尚未设置自动备份密码", "No automatic backup password"))
                     .foregroundStyle(!set && requires ? Color.hot : Color.muted)
                 Spacer()
                 if set {
-                    Button(L("忘记", "Forget")) { store.change { _, s in s.backupPassword = nil } }.buttonStyle(.plain)
+                    Button(L("忘记", "Forget")) { draft.backupPassword = nil }.buttonStyle(.plain)
                 }
                 Button(L("设置密码…", "Set password…")) { setPassword() }.buttonStyle(IceButton(compact: true))
             }
@@ -249,11 +255,10 @@ struct ArchivePanel: View {
             Picker(
                 L("配置位置", "Location"),
                 selection: Binding(
-                    get: { store.prefs["storage"] },
+                    get: { draft.prefs["storage"] },
                     set: { value in
                         if value == "local" {
-                            store.set("storage", "local")
-                            manager.available = []
+                            draft.set("storage", "local")
                         } else {
                             chooseSync(value)
                         }
@@ -263,7 +268,7 @@ struct ArchivePanel: View {
                 Text("iCloud Drive").tag("icloud")
                 Text(L("自定义目录", "Custom folder")).tag("folder")
             }
-            if let folder = manager.syncFolder {
+            if let folder = manager.resolveSyncFolder(for: draft.prefs) {
                 Text(folder.path).font(.caption).textSelection(.enabled)
                 Hint(
                     L(
@@ -272,14 +277,15 @@ struct ArchivePanel: View {
                     ))
                 HStack {
                     Button(L("更新快照", "Publish snapshot")) { manager.sync() }.buttonStyle(IceButton(compact: true))
-                        .disabled(manager.busy)
+                        .disabled(manager.busy || folder != manager.syncFolder)
                     Button(L("查看目录", "Reveal")) { reveal(folder) }.buttonStyle(IceButton(compact: true))
-                    Button(L("切换目录…", "Change folder…")) { chooseSync(store.prefs["storage"]) }.buttonStyle(
+                        .disabled(folder != manager.syncFolder)
+                    Button(L("切换目录…", "Change folder…")) { chooseSync(draft.prefs["storage"]) }.buttonStyle(
                         IceButton(compact: true))
                     Spacer()
                     Text(manager.status.lastSync?.stamp() ?? "").foregroundStyle(Color.muted).font(.caption)
                 }
-                ForEach(manager.available, id: \.self) { url in
+                ForEach(folder == manager.syncFolder ? manager.available : [], id: \.self) { url in
                     Button(L("预览更新  ", "Review update  ") + url.lastPathComponent) {
                         manager.preview(url, desk: desk, limited: ArchivePart.portable)
                     }.buttonStyle(.plain).foregroundStyle(Color.ice)
@@ -313,10 +319,8 @@ struct ArchivePanel: View {
                         "Host addresses, notes and assets will be readable. Passwords, private keys, scripts, history and logs stay local."
                     ), L("启用", "Enable"), destructive: false)
         else { return }
-        store.update { d in
-            d.preferences["storage"] = mode
-            d.preferences["sync.path"] = folder.path
-        }
+        draft.set("storage", mode)
+        draft.set("sync.path", folder.path)
         error = ""
     }
     func reveal(_ folder: URL) {
@@ -332,16 +336,16 @@ struct ArchivePanel: View {
         }
         guard
             let dest = Dialog.destination(
-                "XTermPro-" + Date().stamp("yyyyMMdd-HHmmss") + ".xtp", at: manager.backupRoot)
+                "XTermPro-" + Date().stamp("yyyyMMdd-HHmmss") + ".xtp", at: backupRoot)
         else { return }
-        if protection && remember { store.change { _, s in s.backupPassword = password } }
+        if protection && remember { draft.backupPassword = password }
         manager.save(parts: parts, url: dest, protection: protection ? .password(password) : .plain)
         error = ""
         password = ""
         repeated = ""
     }
     func restore() {
-        if let file = Dialog.files(at: manager.backupRoot).first { manager.preview(file, desk: desk) }
+        if let file = Dialog.files(at: backupRoot).first { manager.preview(file, desk: desk) }
     }
     func setPassword() {
         guard let pass = Dialog.input(L("自动备份密码", "Automatic backup password"), secret: true)?.nilIfEmpty,
@@ -351,7 +355,7 @@ struct ArchivePanel: View {
             error = L("两次密码不一致", "Passwords differ")
             return
         }
-        store.change { _, s in s.backupPassword = pass }
+        draft.backupPassword = pass
         error = ""
     }
 }

@@ -50,6 +50,7 @@ struct TerminalPage: View {
             }.background(Color.canvas)
         } else {
             StartPage(desk: desk, store: store)
+                .background { if store.wallpaper != nil { TerminalBackdrop(store: store) } }
         }
     }
 }
@@ -207,7 +208,7 @@ struct Pane: View {
             if tab.hasTerminal {
                 ConsoleMount(session: tab).padding(.leading, 13).padding(.vertical, 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: tab.view.nativeBackgroundColor)).clipped()
+                    .background { TerminalBackdrop(store: desk.store) }.clipped()
             } else {
                 Spacer()
             }

@@ -294,7 +294,7 @@ final class Transfers: ObservableObject {
     weak var studio: Studio?
     @Published var list = [TransferJob]()
     var active: Bool { list.contains { $0.state.active } }
-    var db: URL { Files.home.appendingPathComponent("Transfers.xtdata") }
+    var db: URL { (studio?.store.root ?? Files.home).appendingPathComponent("Transfers.xtdata") }
     func load(_ key: Data) {
         guard let encrypted = try? Data(contentsOf: db),
             let raw = try? Cipher.open(encrypted, key: key, context: "xtp.transfers.1"),

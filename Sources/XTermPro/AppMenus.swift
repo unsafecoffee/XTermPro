@@ -163,6 +163,11 @@ extension Studio {
         app.addItem(
             withTitle: L("关于 XTerm Pro", "About XTerm Pro"),
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        act(app, L("检查更新…", "Check for Updates…"), "") { desk in
+            desk.settingsSection = "about"
+            desk.activate(.settings)
+            MainActor.assumeIsolated { desk.studio.updates.check() }
+        }
         act(app, L("设置…", "Settings…"), "cmd+,") { $0.activate(.settings) }
         act(app, L("锁定 XTerm Pro", "Lock XTerm Pro"), "lock") { $0.studio.lock() }
         app.addItem(.separator())

@@ -2,13 +2,39 @@
 
 ## First connection
 
-XTerm Pro runs on macOS 14 or later. The initial language is Simplified Chinese. In `⌘,` open 通用 (General), select English and choose your theme. The sidebar manages sessions. The top bar switches between terminals, files, monitoring, logs and settings.
+XTerm Pro runs on macOS 14 or later. The initial language is Simplified Chinese. In `⌘,` open 通用 (General), select English, choose your theme and click 完成 (Done). The sidebar manages sessions. The top bar switches between terminals, files, monitoring, logs and settings.
 
-In **Settings → About**, choose **Project license** to read MITNC-1.0 or **SwiftTerm license** to read the terminal component’s MIT license. Both are available offline.
+### Save or discard settings
+
+Switching categories in the sidebar keeps your edits together. Click **Done** to save them or **×** in the upper-right corner to discard them immediately. Both return to your previous page and keep existing connections open. Press `⌘Q` to quit XTerm Pro.
+
+Manual backups, restores, cache cleanup and changes saved in separate session or credential editors take effect independently. Closing Settings does not undo them.
+
+In **Settings → About**, choose **Project license** for MITNC-1.0 or **Third-party licenses** for the SwiftTerm and Sparkle notices. All three are available offline.
+
+### Check for updates
+
+Starting with v1.0.5, choose **XTerm Pro → Check for Updates…** or **Settings → About → Check Now**. Earlier versions need one manual upgrade. Run the app from Applications.
+
+Daily checks are off by default. If enabled, the app checks the public GitHub release at most once every 24 hours while running and unlocked. It only notifies you. Checking requires no login and sends no sessions, passwords or logs.
+
+Disconnect terminals and tunnels, save edits and let transfers, batch commands and backups finish. Choose **Update…** and confirm the download. After signature verification, choose **Install and Restart** or **Later**. Later cancels this installation. You can check again when ready.
+
+Only the application bundle is replaced. Servers, credentials, master password, settings, custom backgrounds, history, transfers and logs stay in their original locations. Confirming the download creates an encrypted recovery point. If that fails, the update stops. Open **Settings → Backup & restore → Recovery points** and look for a file starting with BeforeUpdate. It contains sessions, credentials, portable preferences and command history. It needs the original local library for decryption. To move to another Mac, make a separate password-protected backup.
 
 ### Try the local shell
 
-Press `⌘T` for a local zsh login shell. Run `echo hello`. This terminal runs on your Mac. Use `⌘=`, `⌘-` and `⌘0` to change or reset the font size.
+Press `⌘T` for a local zsh login shell. Run `echo hello`. This terminal runs on your Mac.
+
+Hold `⌘` and scroll with the mouse wheel or two fingers on the trackpad to temporarily resize the text in the pane under the pointer. Scrolling alone still works for scrollback. You can also use `⌘=` and `⌘-`. Press `⌘0` in a zoomed pane to restore its configured font size.
+
+### Choose a background
+
+In **Settings → Terminal & input → Background image**, select a thumbnail to preview it. Click **Done** to apply it to terminals and the start page. All seven backgrounds are available offline. Select **Solid color** to turn off the image.
+
+Choose a local image or drop it onto the card. After trying a built-in background, select **My image** to return to your last import. XTerm Pro keeps one local copy on this Mac. Changes to this copy, including removal, take effect when you click **Done**. Your original stays intact.
+
+Adjust opacity beside the preview. Choose **Fill** to cover the pane, **Fit** to show the entire image, or **Stretch** to match the pane’s proportions.
 
 ### Connect to a server
 
@@ -215,4 +241,4 @@ Keyboard settings allow customization. Global summon and lock are optional. Chan
 
 Check protocol, port, username and referenced credentials. Ask an administrator to verify any changed fingerprint. For FTPS, check the hostname and certificate chain. If SSH works but file browsing fails, check SFTP subsystem access and folder permissions.
 
-Data is under `~/Library/Application Support/XTerm Pro` by default. Open it from Storage. Keep the vault, device key and log metadata together. Use Backup & restore to migrate. Move the app to Applications before enabling login startup. Closing the last window can keep sessions alive if background mode is enabled. Use `⌘Q` to quit.
+Data is under `~/Library/Application Support/XTerm Pro` by default. Open it from Storage. Keep the vault, device key and log metadata together. Use Backup & restore to migrate. Move the app to Applications before enabling login startup. Closing the last window can keep sessions alive if background mode is enabled.

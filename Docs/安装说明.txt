@@ -1,4 +1,4 @@
-XTerm Pro   1.0.2
+XTerm Pro   1.0.7
 macOS 14 及以上  ·  Apple Silicon 与 Intel
 
 安装与启动
@@ -8,6 +8,12 @@ macOS 14 及以上  ·  Apple Silicon 与 Intel
 这是一份本机临时签名构建，尚未使用 Apple Developer ID 签名或公证。
 从其他设备下载时，macOS 可能要求进一步验证来源。
 如遇来源验证问题，可使用随附源码中的 build.command 在本机重新构建。
+
+更新旧版
+
+退出旧版后，只替换「应用程序」中的 XTerm Pro.app。请保留 ~/Library/Application Support/XTerm Pro。
+从 v1.0.5 起，选择「XTerm Pro → 检查更新…」可在应用内升级。确认下载时会创建本机加密恢复点。
+「设置 → 关于」可开启每天自动检查。安装需要手动确认，请先断开连接、保存文件并完成传输。
 
 首次使用
 
@@ -30,12 +36,14 @@ macOS 14 及以上  ·  Apple Silicon 与 Intel
 第一次连接请核对服务器指纹。FTP 会明文传输密码和文件。
 批量命令先核对目标名单，输入敏感信息之前请关闭同步输入。
 日志默认开启，按 30 天保留。新日志加密和终端回放可在设置中开启。
-项目采用 MITNC-1.0，SwiftTerm 保留 MIT 许可。可在「设置 → 关于」分别查看。
+在「设置 → 关于」可查看项目许可 MITNC-1.0 和 SwiftTerm、Sparkle 的第三方许可。
 更详细的说明见主页或菜单「帮助 → XTerm Pro 使用手册」。
 
 English
 
 Drag XTerm Pro to Applications. In Settings (⌘,), select 通用 and switch to English.
 This local build is ad hoc signed and has not been notarized by Apple.
-Open Settings → About to read the XTerm Pro (MITNC-1.0) and SwiftTerm (MIT) licenses.
+For a manual upgrade, quit the old version and replace only XTerm Pro.app. Keep the application support folder.
+Use XTerm Pro → Check for Updates… for future upgrades. Installation requires your confirmation.
+Open Settings → About for daily checks, the project license and notices for SwiftTerm and Sparkle.
 Open Help → XTerm Pro User Guide for the full offline guide.

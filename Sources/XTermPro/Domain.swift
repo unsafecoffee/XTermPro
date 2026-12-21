@@ -319,6 +319,7 @@ struct Preferences: Codable, Equatable {
     var values: [String: String] = [:]
     static let defaults: [String: String] = [
         "theme": "dark", "language": "zh", "font": "Menlo", "fontSize": "14", "spacing": "110", "scroll": "10000",
+        "device.wallpaperOpacity": "24", "device.wallpaperMode": "fill",
         "cursor": "block", "blink": "1", "mouse": "paste", "tabTitle": "name", "startup": "home",
         "confirmClose": "1", "confirmPaste": "1", "encoding": "UTF-8", "keywords": "ERROR,FAILED,WARNING",
         "quickVisible": "1", "composerVisible": "1", "composerHeight": "46", "quickRows": "1",

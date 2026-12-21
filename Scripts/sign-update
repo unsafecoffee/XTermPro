@@ -1,0 +1,64 @@
+#!/bin/zsh
+# Release maintainer only. Never publish or copy the signing key.
+set -euo pipefail
+cd "${0:A:h:h}"
+key="${XTP_UPDATE_KEY:-$HOME/Library/Application Support/XTerm Pro Publisher/update-ed25519.key}"
+[[ -r "$key" && -f "$key" ]] || { echo "Set XTP_UPDATE_KEY to the private update signing key." >&2; exit 1; }
+Scripts/verify vendor
+plist=Scripts/Info.plist
+zip=XTerm-Pro-universal.zip
+version=$(plutil -extract CFBundleShortVersionString raw "$plist")
+url="https://github.com/unsafecoffee/XTermPro/releases/download/v$version/"
+(cd dist && shasum -a 256 -c SHA256SUMS.txt)
+mkdir -p .build
+stage=$(mktemp -d "$PWD/.build/appcast.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+mkdir "$stage/feed"
+cp "dist/$zip" "$stage/feed/$zip"
+ditto -x -k "$stage/feed/$zip" "$stage/check"
+app="$stage/check/XTerm Pro.app"
+cmp "$plist" "$app/Contents/Info.plist"
+codesign --verify --deep --strict --all-architectures "$app"
+ditto -x -k Vendor/Sparkle-2.11.0.zip "$stage/tools"
+tools="$stage/tools/bin"
+"$tools/generate_appcast" --ed-key-file "$key" --maximum-deltas 0 --download-url-prefix "$url" "$stage/feed"
+feed="$stage/feed/appcast.xml"
+"$tools/sign_update" --verify --ed-key-file "$key" "$feed"
+signature=$(python3 - "$feed" "$plist" "$url$zip" "dist/$zip" <<'PY'
+import pathlib, plistlib, sys, xml.etree.ElementTree as ET
+feed, info, url, package = sys.argv[1:]
+with open(info, 'rb') as f:
+    app = plistlib.load(f)
+ns = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
+channel = ET.parse(feed).getroot().find('channel')
+item, = channel.findall('item')
+file, = item.findall('enclosure')
+if not (channel.findtext(ns+'bundleIdentifier') == app['CFBundleIdentifier']
+        and item.findtext(ns+'version') == app['CFBundleVersion']
+        and item.findtext(ns+'shortVersionString') == app['CFBundleShortVersionString']
+        and file.get('url') == url and int(file.get('length')) == pathlib.Path(package).stat().st_size):
+    raise SystemExit('Unexpected release metadata in appcast.xml')
+print(file.attrib[ns+'edSignature'])
+PY
+)
+# Verify against the application's pinned public key, independently of the chosen private key.
+swift - "$(plutil -extract SUPublicEDKey raw "$plist")" "$signature" "dist/$zip" <<'SWIFT'
+import CryptoKit
+import Foundation
+let args = CommandLine.arguments
+guard let raw = Data(base64Encoded: args[1]), let signature = Data(base64Encoded: args[2]) else { exit(1) }
+let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: raw)
+let archive = try Data(contentsOf: URL(fileURLWithPath: args[3]), options: .mappedIfSafe)
+guard publicKey.isValidSignature(signature, for: archive) else {
+    FileHandle.standardError.write(Data("ZIP signature does not match SUPublicEDKey.\n".utf8))
+    exit(1)
+}
+SWIFT
+mv "$feed" dist/appcast.xml
+(
+    cd dist
+    shasum -a 256 "$zip" XTerm-Pro-universal.dmg XTerm-Pro-source.zip appcast.xml > "$stage/SHA256SUMS.txt"
+    shasum -a 256 -c "$stage/SHA256SUMS.txt"
+    mv "$stage/SHA256SUMS.txt" SHA256SUMS.txt
+)
+echo "Verified signed appcast for v$version. No files were uploaded."

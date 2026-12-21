@@ -11,6 +11,7 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
     let connections = OperationQueue()
     let tasks = OperationQueue()
     var archives: ArchiveManager!
+    @MainActor lazy var updates = SoftwareUpdates(studio: self)
     var windows = [Desk]()
     private var retained = [NSWindow]()
     weak var focused: Desk?
@@ -28,8 +29,9 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
     var actions = [String: () -> Void]()
     var access: LAContext?
     let hotKeys = HotKeys()
-    override init() {
-        store = Catalog()
+    override convenience init() { self.init(store: Catalog()) }
+    init(store: Catalog) {
+        self.store = store
         journal = Journal(store)
         super.init()
         transfers.studio = self
@@ -46,7 +48,9 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
         installObservers()
         _ = newWindow()
         if !store.isLocked { afterUnlock() } else { refreshMenu() }
-        statusTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        statusTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
     func applyAppearance() {
@@ -153,6 +157,19 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if shutdownPending { return .terminateNow }
+        let updating = updates.isRestarting
+        if updates.preparingInstallation && !updating {
+            current?.message(L("请先完成或取消本次更新。", "Finish or cancel the update before quitting."))
+            return .terminateCancel
+        }
+        if updating {
+            do {
+                try updates.ensureRecovery()
+            } catch {
+                updates.stopRestart(error)
+                return .terminateCancel
+            }
+        }
         if !canDiscardEditors(windows) { return .terminateCancel }
         if !store.isLocked && store.prefs.enabled("confirmClose")
             && (allSessions.contains { $0.state.live } || transfers.active)
@@ -165,12 +182,13 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
             }
         }
         shutdownPending = true
-        saveWindows()
+        // An update must not replace saved layouts or transfer history with an empty window.
+        if !updating { saveWindows() }
         transfers.stopAll()
         for desk in windows { desk.fileBrowser.edits.forEach { $0.finish() } }
         for tab in allSessions { tab.shutdown() }
         journal.queue.sync {}
-        transfers.persist()
+        if !updating { transfers.persist() }
         if let prevent { ProcessInfo.processInfo.endActivity(prevent) }
         hotKeys.clear()
         return .terminateNow
@@ -249,8 +267,8 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
         }
         archives?.onChange(previous, next)
     }
-    func tick() {
-        if store.isLocked || !startupDone { return }
+    @MainActor func tick() {
+        if store.isLocked || !startupDone || updates.isRestarting { return }
         if store.lockConfigured, store.prefs.enabled("lockIdle"),
             Date().timeIntervalSince(lastInput) >= Double(store.prefs.number("idleMinutes", 1...1440) * 60)
         {
@@ -259,6 +277,7 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
         }
         for tab in allSessions { tab.sampleIfNeeded() }
         archives.tick()
+        updates.tick()
     }
     private func dismissModalForLock() {
         guard store.isLocked, let modal = NSApp.modalWindow else { return }
@@ -336,8 +355,28 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
         { [weak self] event in
             self?.lastInput = Date()
             if event.type == .keyDown, self?.handleKey(event) == true { return nil }
+            if event.type == .scrollWheel, self?.handleWheelZoom(event) == true { return nil }
             return event
         }
+    }
+    // Intercept only the Command gesture over a console. Ordinary scrolling,
+    // including mouse reporting to remote programs, stays with SwiftTerm.
+    func handleWheelZoom(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
+            !store.isLocked, let window = event.window, window.attachedSheet == nil,
+            let desk = windows.first(where: { $0.window === window }), desk.section == .terminal,
+            let content = window.contentView
+        else { return false }
+        let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+        var hit = content.hitTest(point)
+        while let view = hit {
+            if let console = view as? ConsoleView, console.session?.desk === desk {
+                console.zoomWheel(event)
+                return true
+            }
+            hit = view.superview
+        }
+        return false
     }
     func applyActivity() {
         if store.prefs.enabled("awake") && prevent == nil {

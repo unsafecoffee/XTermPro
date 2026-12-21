@@ -44,7 +44,8 @@ enum SettingsID: String, Identifiable, CaseIterable {
                 "语言 主题 深色 浅色 启动 主页 恢复 标签 关闭 全屏 登录 开机 菜单栏 Dock 后台 休眠 防休眠 theme language startup close menu dock login background sleep"
         case .terminal:
             return
-                "选中 自动复制 右键 粘贴 光标 前景 背景 颜色 高亮 回滚 关键词 编码 字符集 字号 字体 行距 GBK UTF-8 font size cursor clipboard paste mouse keywords scroll"
+                "选中 自动复制 右键 粘贴 光标 前景 背景图片 自定义背景 内置背景 风景 原神 纯色 壁纸 透明度 不透明度 颜色 高亮 回滚 关键词 编码 字符集 字号 字体 行距 滚轮 缩放 GBK UTF-8 font size cursor clipboard paste mouse keywords scroll background image wallpaper gallery zoom "
+                + WallpaperPreset.allCases.map(\.detail).joined(separator: " ")
         case .keys: return "全局 唤出 按键 自定义 热键 快捷键 发送 换行 历史 搜索 shortcuts hotkey keyboard"
         case .connection:
             return
@@ -65,7 +66,8 @@ enum SettingsID: String, Identifiable, CaseIterable {
             return
                 "iCloud 同步 迁移 配置 位置 目录 定时 导入 导出 备份 密码 恢复 共享 私钥 sync password export import restore schedule credentials"
         case .storage: return "偏好设置 数据 目录 容量 缓存 临时文件 清理 空间 重置 cache data disk preferences reset"
-        case .about: return "许可证 许可 版本 帮助 使用手册 说明书 MITNC SwiftTerm help version licenses guide"
+        case .about:
+            return "许可证 版本 帮助 使用手册 说明书 软件更新 检查更新 自动更新 自动检查更新 MITNC SwiftTerm Sparkle help version licenses guide updates check automatic"
         }
     }
     func contains(_ q: String) -> Bool {
@@ -80,6 +82,7 @@ enum SettingsID: String, Identifiable, CaseIterable {
             return [
                 "font", "fontSize", "spacing", "scroll", "cursor", "blink", "mouse", "confirmPaste", "encoding",
                 "keywords", "cursorColor", "darkBG", "darkFG", "lightBG", "lightFG",
+                "device.wallpaper", "device.wallpaperSource", "device.wallpaperOpacity", "device.wallpaperMode",
             ]
         case .keys: return KeyMap.defaults.keys.map { "key." + $0 } + ["hotKeys"]
         case .connection:
@@ -118,14 +121,29 @@ enum SettingsID: String, Identifiable, CaseIterable {
         }
     }
 }
+struct SettingsThemePreview: PreferenceKey {
+    static let defaultValue: ColorScheme? = nil
+    static func reduce(value: inout ColorScheme?, nextValue: () -> ColorScheme?) {
+        value = nextValue() ?? value
+    }
+}
+
 struct SettingsPage: View {
     @ObservedObject var desk: Desk
     @ObservedObject var store: Catalog
     @Local var query = ""
     @Local var dataSize = ""
     @Local var cacheSize = ""
-    @Local var launched = false
-    @Local var launchIssue = ""
+    @StateObject private var draft: SettingsDraft
+
+    init(desk: Desk, store: Catalog) {
+        self.desk = desk
+        self.store = store
+        _draft = StateObject(
+            wrappedValue: SettingsDraft(
+                store: store, automatic: desk.studio.updates.automatic,
+                openAtLogin: SMAppService.mainApp.status == .enabled))
+    }
     var section: SettingsID { SettingsID(rawValue: desk.settingsSection) ?? .general }
     var matches: [SettingsID] { SettingsID.allCases.filter { $0.contains(query) } }
     var current: SettingsID { matches.contains(section) ? section : matches.first ?? section }
@@ -146,6 +164,7 @@ struct SettingsPage: View {
                                     if v == .backup && !desk.studio.archives.available.isEmpty {
                                         Circle().fill(Color.hot).frame(width: 6, height: 6)
                                     }
+                                    if v == .about { UpdateIndicator(updates: desk.studio.updates) }
                                 }.padding(.horizontal, 12).frame(height: 34)
                                     .foregroundStyle(v == current ? Color.ice : Color.ink)
                                     .background(
@@ -162,10 +181,15 @@ struct SettingsPage: View {
                     Text(matches.isEmpty ? L("没有匹配的设置", "No matching settings") : current.title).font(
                         .system(size: 21, weight: .semibold))
                     Spacer()
-                    if store.prefs["theme"] == "light" {
-                        Tool("moon", L("切换深色", "Dark theme")) { store.set("theme", "dark") }
+                    if draft.prefs["theme"] == "light" {
+                        Tool("moon", L("切换深色", "Dark theme")) { draft.set("theme", "dark") }
                     } else {
-                        Tool("sun.max", L("切换浅色", "Light theme")) { store.set("theme", "light") }
+                        Tool("sun.max", L("切换浅色", "Light theme")) { draft.set("theme", "light") }
+                    }
+                    Hairline(vertical: true).frame(height: 16)
+                    Tool("xmark", L("关闭设置，不保存更改", "Close settings without saving")) {
+                        draft.close()
+                        desk.closeSettings()
                     }
                 }.padding(.horizontal, 26).frame(height: 65)
                 if matches.isEmpty {
@@ -185,10 +209,20 @@ struct SettingsPage: View {
                             .foregroundStyle(Color.ice)
                     }
                     Spacer()
-                    Button(L("完成", "Done")) { desk.activate(.terminal) }.buttonStyle(IceButton(primary: true))
+                    if draft.hasChanges {
+                        Text(L("点「完成」保存，点「×」放弃修改", "Done saves changes. × discards them."))
+                            .font(.caption).foregroundStyle(Color.muted)
+                    }
+                    Button(L("完成", "Done")) { finish() }.buttonStyle(IceButton(primary: true))
+                        .disabled(draft.loading)
+                        .help(L("保存更改并关闭设置", "Save changes and close settings"))
                 }.padding(.horizontal, 24).frame(height: 55).background(Color.panel)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }.background(Color.canvas)
+            .preference(key: SettingsThemePreview.self, value: draft.prefs["theme"] == "light" ? .light : .dark)
+            .onReceive(desk.$settingsSection.dropFirst()) { value in
+                if value == "about" && !matches.contains(.about) { query = "" }
+            }
     }
     @ViewBuilder var page: some View {
         switch current {
@@ -201,7 +235,7 @@ struct SettingsPage: View {
         case .logs: logs
         case .monitor: monitor
         case .security: security
-        case .backup: ArchivePanel(desk: desk, store: store, manager: desk.studio.archives)
+        case .backup: ArchivePanel(desk: desk, draft: draft, manager: desk.studio.archives)
         case .storage: storage
         case .about: about
         }
@@ -212,14 +246,25 @@ struct SettingsPage: View {
             L("恢复默认设置？", "Restore defaults?") + " · " + label,
             L("保留服务器、公共凭据、密码和操作记录。", "Sessions, credentials, passwords and records stay intact."), L("恢复默认", "Reset"))
         {
-            store.update { v in
-                if let section {
-                    for k in section.keys { v.preferences.values[k] = nil }
-                } else {
-                    v.preferences = Preferences()
-                }
-            }
+            draft.reset(section?.keys)
         }
+    }
+    func finish() {
+        desk.window?.makeFirstResponder(nil)
+        let service = SMAppService.mainApp
+        do {
+            var needsApproval = false
+            try draft.commit(
+                setLogin: { enabled in
+                    if enabled { try service.register() } else { try service.unregister() }
+                    needsApproval = service.status == .requiresApproval
+                },
+                setAutomatic: { desk.studio.updates.automatic = $0 })
+            desk.closeSettings()
+            if needsApproval {
+                desk.message(L("请在登录项设置中允许 XTerm Pro。", "Allow XTerm Pro in Login Items."))
+            }
+        } catch { Dialog.warn(error.localizedDescription) }
     }
     func row<V: View>(_ title: String, _ key: String, note: String = "", @ViewBuilder _ content: () -> V) -> some View {
         HStack(spacing: 12) {
@@ -236,21 +281,17 @@ struct SettingsPage: View {
     }
     func restoreIcon(_ key: String) -> some View {
         Tool("arrow.counterclockwise", L("恢复此项默认值", "Restore default"), size: 21) {
-            store.update { $0.preferences.values[key] = nil }
-        }.opacity(store.prefs.values[key] == nil ? 0.2 : 1).disabled(store.prefs.values[key] == nil)
+            draft.reset([key])
+        }.opacity(draft.prefs.values[key] == nil ? 0.2 : 1).disabled(draft.prefs.values[key] == nil)
     }
     func flag(_ key: String, _ label: String, _ detail: String = "", invert: Bool = false) -> some View {
         row(label, key, note: detail) {
-            Toggle(
-                "",
-                isOn: Binding(
-                    get: { store.prefs.enabled(key) != invert }, set: { store.set(key, $0 != invert ? "1" : "0") })
-            ).labelsHidden().toggleStyle(.switch).controlSize(.small)
+            Toggle("", isOn: draft.flag(key, invert: invert)).labelsHidden().toggleStyle(.switch).controlSize(.small)
         }
     }
     func select(_ key: String, _ label: String, _ options: [(String, String)]) -> some View {
         row(label, key) {
-            Picker("", selection: store.choice(key)) {
+            Picker("", selection: draft.choice(key)) {
                 ForEach(options.indices, id: \.self) { i in Text(options[i].1).tag(options[i].0) }
             }.labelsHidden().frame(width: 243)
         }
@@ -258,7 +299,7 @@ struct SettingsPage: View {
     func number(_ key: String, _ label: String, _ range: ClosedRange<Int>, suffix: String = "") -> some View {
         row(label, key) {
             let value = Binding<Int>(
-                get: { store.prefs.number(key, range) }, set: { store.set(key, String($0.clamped(range))) })
+                get: { draft.prefs.number(key, range) }, set: { draft.set(key, String($0.clamped(range))) })
             HStack {
                 if !suffix.isEmpty { Text(suffix).foregroundStyle(Color.muted).font(.caption) }
                 TextField("", value: value, format: .number.grouping(.never)).frame(width: 80).multilineTextAlignment(
@@ -268,50 +309,27 @@ struct SettingsPage: View {
         }
     }
     func text(_ key: String, _ title: String, _ hint: String = "", lines: Int = 1) -> some View {
-        SettingInput(store: store, key: key, label: title, hint: hint, lines: lines)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(title).fontWeight(.medium)
+                Spacer()
+                restoreIcon(key)
+            }
+            TextField(hint, text: draft.choice(key), axis: .vertical).lineLimit(1...lines)
+            if !hint.isEmpty { Text(hint).font(.caption).foregroundStyle(Color.muted) }
+        }
     }
     func color(_ key: String, _ label: String, _ defaultValue: Int) -> some View {
         HStack(spacing: 7) {
             ColorPicker(
                 label,
                 selection: Binding(
-                    get: { Color.hex(store.prefs[key], Color(defaultValue)) },
-                    set: { value in store.set(key, NSColor(value).hex) }), supportsOpacity: false
+                    get: { Color.hex(draft.prefs[key], Color(defaultValue)) },
+                    set: { value in draft.set(key, NSColor(value).hex) }), supportsOpacity: false
             ).fixedSize()
             restoreIcon(key)
         }
     }
-}
-struct SettingInput: View {
-    @ObservedObject var store: Catalog
-    let key: String
-    let label: String
-    let hint: String
-    var lines = 1
-    @Local var draft = ""
-    @FocusState private var focused: Bool
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(label).fontWeight(.medium)
-                Spacer()
-                if draft != store.prefs[key] {
-                    Button(L("应用", "Apply")) { commit() }.buttonStyle(.plain).foregroundStyle(Color.ice).font(.caption)
-                }
-                Tool("arrow.counterclockwise", L("恢复此项默认值", "Restore default"), size: 21) {
-                    draft = Preferences.defaults[key] ?? ""
-                    store.update { $0.preferences.values[key] = nil }
-                }.opacity(store.prefs.values[key] == nil ? 0.2 : 1)
-            }
-            TextField(hint, text: $draft, axis: .vertical).lineLimit(1...lines).focused($focused).onSubmit { commit() }
-            if !hint.isEmpty { Text(hint).font(.caption).foregroundStyle(Color.muted) }
-        }
-        .onAppear { draft = store.prefs[key] }
-        .onChange(of: store.prefs[key]) { _, value in draft = value }
-        .onChange(of: focused) { _, v in if !v { commit() } }
-        .onDisappear { if focused { commit() } }
-    }
-    func commit() { if draft != store.prefs[key], store.canSave { store.set(key, draft) } }
 }
 
 extension SettingsPage {
@@ -319,13 +337,13 @@ extension SettingsPage {
         Card(L("外观与启动", "Appearance & startup")) {
             HStack(spacing: 18) {
                 FieldBox(L("界面语言", "Language")) {
-                    Picker("", selection: store.choice("language")) {
+                    Picker("", selection: draft.choice("language")) {
                         Text("简体中文").tag("zh")
                         Text("English").tag("en")
                     }.labelsHidden().frame(maxWidth: .infinity)
                 }
                 FieldBox(L("界面主题", "Theme")) {
-                    Picker("", selection: store.choice("theme")) {
+                    Picker("", selection: draft.choice("theme")) {
                         Label(L("深色", "Dark"), systemImage: "moon").tag("dark")
                         Label(L("浅色", "Light"), systemImage: "sun.max").tag("light")
                     }.labelsHidden().pickerStyle(.segmented)
@@ -355,10 +373,9 @@ extension SettingsPage {
             HStack {
                 Text(L("登录 Mac 时启动", "Open at login")).fontWeight(.medium)
                 Spacer()
-                Toggle("", isOn: Binding(get: { launched }, set: { setLaunch($0) })).labelsHidden().toggleStyle(.switch)
+                Toggle("", isOn: $draft.openAtLogin).labelsHidden().toggleStyle(.switch)
                     .controlSize(.small)
-            }.padding(.trailing, 33).onAppear { launched = SMAppService.mainApp.status == .enabled }
-            if !launchIssue.isEmpty { Hint(launchIssue, warning: true) }
+            }.padding(.trailing, 33)
             if SMAppService.mainApp.status == .requiresApproval {
                 Button(L("打开登录项设置", "Open login items")) { SMAppService.openSystemSettingsLoginItems() }.buttonStyle(
                     IceButton(compact: true))
@@ -371,12 +388,12 @@ extension SettingsPage {
             HStack {
                 Text(L("本地密码解密方式", "Local credential protection"))
                 Spacer()
-                Button(store.hasMaster ? L("主密码", "Master password") : L("自动解密", "Automatic")) {
+                Button(draft.hasMaster ? L("主密码", "Master password") : L("自动解密", "Automatic")) {
                     desk.settingsSection = "security"
                     query = ""
                 }.buttonStyle(IceButton(compact: true))
             }
-            if !store.hasMaster {
+            if !draft.hasMaster {
                 Hint(
                     L(
                         "自动解密方便直接登录。能同时读取本机数据和解密材料的人也可能取得密码。",
@@ -393,31 +410,25 @@ extension SettingsPage {
             }
         }
     }
-    func setLaunch(_ requested: Bool) {
-        launchIssue = ""
-        do {
-            if requested { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            if SMAppService.mainApp.status == .requiresApproval {
-                launchIssue = L("请在登录项设置中允许 XTerm Pro。", "Allow XTerm Pro in Login Items.")
-            }
-        } catch { launchIssue = error.localizedDescription }
-        launched = SMAppService.mainApp.status == .enabled
-    }
     @ViewBuilder var terminal: some View {
+        WallpaperSettings(store: draft)
         Card(L("文字与色彩", "Text & colors")) {
             row(L("等宽字体", "Monospace font"), "font") {
-                Picker("", selection: store.choice("font")) {
-                    ForEach(
-                        NSFontManager.shared.availableFontNames(with: .fixedPitchFontMask)?.sorted() ?? ["Menlo"],
-                        id: \.self
-                    ) { f in Text(f).tag(f) }
+                // Saved family names such as Menlo resolve to a face such as Menlo-Regular.
+                let saved = draft.prefs["font"]
+                let face = NSFont(name: saved, size: 14)?.fontName ?? saved
+                let names = NSFontManager.shared.availableFontNames(with: .fixedPitchFontMask) ?? []
+                Picker("", selection: Binding(get: { face }, set: { draft.set("font", $0) })) {
+                    ForEach(Set(names + [face]).sorted(), id: \.self) { f in Text(f).tag(f) }
                 }.labelsHidden().frame(width: 245)
             }
             number("fontSize", L("字号", "Font size"), 9...44, suffix: "pt")
+            Text(L("⌘ + 滚轮缩放当前终端，⌘0 还原字号。", "⌘ + scroll to zoom a terminal. Press ⌘0 to reset."))
+                .font(.caption).foregroundStyle(Color.muted)
             number("spacing", L("行距", "Line spacing"), 100...180, suffix: "%")
             number("scroll", L("回滚行数", "Scrollback lines"), 100...200000)
             HStack {
-                let light = store.prefs["theme"] == "light"
+                let light = draft.prefs["theme"] == "light"
                 color(light ? "lightFG" : "darkFG", L("前景", "Text"), light ? 0x192F44 : 0xDFEAF7)
                 Spacer()
                 color(light ? "lightBG" : "darkBG", L("背景", "Background"), light ? 0xFFFFFF : 0x0D1826)
@@ -537,7 +548,7 @@ extension SettingsPage {
                     ("current", L("当前终端所在目录", "Current shell folder")), ("ask", L("每次询问", "Always ask")),
                     ("fixed", L("固定路径", "Fixed folder")),
                 ])
-            if store.prefs["uploadTarget"] == "fixed" { text("fixedPath", L("远端绝对目录", "Remote folder"), "/home/user") }
+            if draft.prefs["uploadTarget"] == "fixed" { text("fixedPath", L("远端绝对目录", "Remote folder"), "/home/user") }
             Hint(
                 L(
                     "无法确认目录或检测到二次 SSH 时会重新询问。FTP 使用明文，FTPS 使用证书校验，端口 990 使用隐式 TLS。",
@@ -597,7 +608,7 @@ extension SettingsPage {
                             "batch": L("批量发送", "Broadcast"), "snippet": L("快捷命令", "Snippets"),
                             "errors": L("应用错误", "Errors"),
                         ][code] ?? code
-                    Toggle(title, isOn: store.flag("log." + code))
+                    Toggle(title, isOn: draft.flag("log." + code))
                 }
             }
             flag(
@@ -617,12 +628,13 @@ extension SettingsPage {
             select(
                 "log.format", L("附加保存格式", "Additional output format"),
                 [("log", "LOG"), ("txt", "TXT"), ("html", "HTML"), ("json", "JSON"), ("xtplay", L("回放文件", "Replay"))]
-            ).disabled(store.prefs.enabled("log.encrypt"))
+            ).disabled(draft.prefs.enabled("log.encrypt"))
             HStack {
-                Text(desk.studio.journal.root.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                Text(desk.studio.journal.resolveRoot(for: draft.prefs).path).lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled)
                 Spacer()
                 Button(L("更改目录…", "Change folder…")) {
-                    if let dir = Dialog.files(folders: true).first { store.set("log.path", dir.path) }
+                    if let dir = Dialog.files(folders: true).first { draft.set("log.path", dir.path) }
                 }.buttonStyle(IceButton(compact: true))
                 restoreIcon("log.path")
             }
@@ -641,8 +653,8 @@ extension SettingsPage {
                     ("forever", L("永久保留", "Keep forever")), ("days", L("按天数", "By age")),
                     ("capacity", L("按容量", "By size")),
                 ])
-            if store.prefs["log.retain"] == "days" { number("log.days", L("保留天数", "Days to keep"), 1...36500) }
-            if store.prefs["log.retain"] == "capacity" {
+            if draft.prefs["log.retain"] == "days" { number("log.days", L("保留天数", "Days to keep"), 1...36500) }
+            if draft.prefs["log.retain"] == "capacity" {
                 number("log.mb", L("容量上限", "Storage limit"), 1...1_000_000, suffix: "MiB")
             }
             flag(
@@ -674,18 +686,23 @@ extension SettingsPage {
         Card(L("本地凭据保护", "Local credentials")) {
             HStack {
                 Image(systemName: "key.fill").foregroundStyle(Color.ice)
-                Text(store.hasMaster ? L("使用主密码解密", "Master password") : L("自动解密", "Automatic unlock")).fontWeight(
+                Text(draft.hasMaster ? L("使用主密码解密", "Master password") : L("自动解密", "Automatic unlock")).fontWeight(
                     .semibold)
                 Spacer()
-                Button(store.hasMaster ? L("修改主密码", "Change master password") : L("启用主密码", "Set master password")) {
-                    changePassword(master: true)
-                }.buttonStyle(IceButton(compact: true))
-                if store.hasMaster {
-                    Button(L("切回自动解密", "Use automatic unlock")) { changePassword(master: true, remove: true) }
+                if draft.master != nil {
+                    Button(L("撤销主密码更改", "Undo master password change")) { draft.master = nil }
                         .buttonStyle(IceButton(compact: true))
+                } else {
+                    Button(draft.hasMaster ? L("修改主密码", "Change master password") : L("启用主密码", "Set master password")) {
+                        changePassword(master: true)
+                    }.buttonStyle(IceButton(compact: true))
+                    if draft.hasMaster {
+                        Button(L("切回自动解密", "Use automatic unlock")) { changePassword(master: true, remove: true) }
+                            .buttonStyle(IceButton(compact: true))
+                    }
                 }
             }
-            if store.hasMaster {
+            if draft.hasMaster {
                 Hint(
                     L(
                         "首次打开需要主密码解锁凭据，无法通过 Touch ID 替代。请妥善保管主密码和加密备份。",
@@ -706,15 +723,20 @@ extension SettingsPage {
         Card(L("应用锁", "Application lock")) {
             HStack {
                 Text(
-                    store.appPasswordSet
+                    draft.appPasswordSet
                         ? L("启动密码已设置", "App password enabled") : L("未设置独立启动密码", "No separate app password"))
                 Spacer()
-                Button(store.appPasswordSet ? L("修改启动密码", "Change password") : L("设置启动密码", "Set app password")) {
-                    changePassword(master: false)
-                }.buttonStyle(IceButton(compact: true))
-                if store.appPasswordSet {
-                    Button(L("移除", "Remove")) { changePassword(master: false, remove: true) }.buttonStyle(
-                        IceButton(compact: true))
+                if draft.lock != nil {
+                    Button(L("撤销启动密码更改", "Undo app password change")) { draft.lock = nil }
+                        .buttonStyle(IceButton(compact: true))
+                } else {
+                    Button(draft.appPasswordSet ? L("修改启动密码", "Change password") : L("设置启动密码", "Set app password")) {
+                        changePassword(master: false)
+                    }.buttonStyle(IceButton(compact: true))
+                    if draft.appPasswordSet {
+                        Button(L("移除", "Remove")) { changePassword(master: false, remove: true) }.buttonStyle(
+                            IceButton(compact: true))
+                    }
                 }
             }
             Group {
@@ -724,18 +746,18 @@ extension SettingsPage {
                 flag("lockScreen", L("随系统锁屏", "Lock with screen"))
                 flag("lockSleep", L("Mac 休眠时锁定", "Lock on sleep"))
                 flag("lockIdle", L("空闲后自动锁定", "Lock after inactivity"))
-                if store.prefs.enabled("lockIdle") {
+                if draft.prefs.enabled("lockIdle") {
                     number("idleMinutes", L("空闲时间", "Idle time"), 1...1440, suffix: L("分钟", "min"))
                 }
                 flag("lockKeep", L("锁定时保持连接", "Keep connections while locked"))
-                Button(L("立即锁定", "Lock now") + "    " + store.prefs.combo("lock").display) { desk.studio.lock() }
-                    .buttonStyle(IceButton(compact: true))
-            }.disabled(!store.lockConfigured)
+            }.disabled(!draft.lockConfigured)
+            Button(L("立即锁定", "Lock now") + "    " + store.prefs.combo("lock").display) { desk.studio.lock() }
+                .buttonStyle(IceButton(compact: true)).disabled(!store.lockConfigured)
         }
     }
     func changePassword(master: Bool, remove: Bool = false) {
         let label = master ? L("主密码", "Master password") : L("启动密码", "App password")
-        let set = master ? store.hasMaster : store.appPasswordSet
+        let set = master ? draft.hasMaster : draft.appPasswordSet
         var old = ""
         var new = ""
         if set {
@@ -754,9 +776,11 @@ extension SettingsPage {
             new = pass
         }
         do {
-            if master { try store.changeMaster(old: old, new: new) } else { try store.changeLock(old: old, new: new) }
-            if !store.lockConfigured { store.set("touchID", "0") }
-            desk.message(L("已更新", "Updated") + " · " + label)
+            if master {
+                draft.master = try store.prepareMaster(old: old, new: new)
+            } else {
+                draft.lock = try store.prepareLock(old: old, new: new)
+            }
         } catch { Dialog.warn(error.localizedDescription) }
     }
     @ViewBuilder var keySettings: some View {
@@ -771,8 +795,8 @@ extension SettingsPage {
             ForEach(KeyMap.descriptions.indices, id: \.self) { i in
                 let pair = KeyMap.descriptions[i]
                 row(pair.1, "key." + pair.0) {
-                    Button(store.prefs.combo(pair.0).display) {
-                        desk.show(ShortcutSheet(store: store, id: pair.0, title: pair.1))
+                    Button(draft.prefs.combo(pair.0).display) {
+                        desk.show(ShortcutSheet(draft: draft, id: pair.0, title: pair.1))
                     }.buttonStyle(IceButton(compact: true))
                 }
             }
@@ -847,17 +871,21 @@ extension SettingsPage {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("XTerm Pro").font(.title.bold())
                     Text(
-                        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.2")
+                        UpdateVersion.current
                             + "    ·    macOS   /   Apple Silicon + Intel"
                     ).foregroundStyle(Color.muted)
                 }
             }.padding(.vertical, 12)
-            Hairline()
+        }
+        UpdatePanel(updates: desk.studio.updates, automatic: $draft.automatic)
+        Card {
             HStack {
                 Button(L("使用手册", "User guide")) { desk.show(GuideBook()) }.buttonStyle(IceButton())
                 Button(L("项目许可", "Project license")) { resource("XTermPro-LICENSE", "txt") }.buttonStyle(IceButton())
-                Button(L("SwiftTerm 许可", "SwiftTerm license")) { resource("SwiftTerm-LICENSE", "txt") }.buttonStyle(
-                    IceButton())
+                Menu(L("第三方许可", "Third-party licenses")) {
+                    Button("SwiftTerm") { resource("SwiftTerm-LICENSE", "txt") }
+                    Button("Sparkle") { resource("Sparkle-LICENSE", "txt") }
+                }.fixedSize()
             }
         }
     }

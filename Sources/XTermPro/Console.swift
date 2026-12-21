@@ -3,6 +3,28 @@ import SwiftTerm
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Mouse notches are discrete. Trackpad deltas are pixels and arrive in bursts.
+struct WheelZoom {
+    private var accumulated: CGFloat = 0
+    private var lastTime: TimeInterval = 0
+
+    mutating func steps(_ y: CGFloat, precise: Bool, inverted: Bool, time: TimeInterval, began: Bool) -> Int {
+        guard y.isFinite, y != 0 else { return 0 }
+        let delta = inverted ? -y : y
+        if !precise {
+            accumulated = 0
+            return delta > 0 ? 1 : -1
+        }
+        if began || time - lastTime > 0.3 || delta * accumulated < 0 { accumulated = 0 }
+        lastTime = time
+        accumulated += delta
+        let threshold: CGFloat = 32
+        let steps = Int((accumulated / threshold).clamped(-2...2))
+        accumulated = accumulated.truncatingRemainder(dividingBy: threshold)
+        return steps
+    }
+}
+
 // The view owns one PTY. Out-of-band terminal replies (DA, DSR, mouse reports)
 // must never be broadcast to another session.
 final class ConsoleView: LocalProcessTerminalView {
@@ -13,16 +35,39 @@ final class ConsoleView: LocalProcessTerminalView {
     private let gbEncoding = String.Encoding(
         rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
     private var keywordSignature = ""
+    private var wheel = WheelZoom()
+    private var configuredSize = 14
+    private(set) var zoomSize: Int?
+
+    func zoomWheel(_ event: NSEvent) {
+        guard event.momentumPhase.isEmpty else { return }
+        let steps = wheel.steps(
+            event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas,
+            inverted: event.isDirectionInvertedFromDevice, time: event.timestamp, began: event.phase.contains(.began))
+        if steps != 0 { zoomText(steps) }
+    }
+    func zoomText(_ steps: Int) {
+        let size = steps == 0 ? configuredSize : ((zoomSize ?? configuredSize) + steps).clamped(9...44)
+        zoomSize = steps == 0 ? nil : size
+        if font.pointSize != CGFloat(size) { font = NSFontManager.shared.convert(font, toSize: CGFloat(size)) }
+    }
+
     func apply(_ prefs: Preferences) {
         let light = prefs["theme"] == "light"
-        let pointSize = CGFloat(prefs.number("fontSize", 9...44))
+        let size = prefs.number("fontSize", 9...44)
+        if size != configuredSize { zoomSize = nil }
+        configuredSize = size
+        let pointSize = CGFloat(zoomSize ?? size)
         let base =
             NSFont(name: prefs["font"], size: pointSize) ?? .monospacedSystemFont(ofSize: pointSize, weight: .regular)
         if font != base { font = base }
         let gap = CGFloat(prefs.number("spacing", 100...180)) / 100
         if lineSpacing != gap { lineSpacing = gap }
-        nativeForegroundColor = .hex(prefs[light ? "lightFG" : "darkFG"], NSColor(rgb: light ? 0x192F44 : 0xDFEAF7))
-        nativeBackgroundColor = .hex(prefs[light ? "lightBG" : "darkBG"], NSColor(rgb: light ? 0xFFFFFF : 0x0D1826))
+        nativeForegroundColor = prefs.terminalForeground
+        let illustrated = session?.desk?.store.wallpaper != nil
+        nativeBackgroundColor = prefs.terminalBackground
+        backgroundOpacity = illustrated ? 0 : 1
+        caretTextColor = illustrated ? prefs.terminalBackground : nil
         caretColor = .hex(prefs["cursorColor"], NSColor(rgb: light ? 0x046C9B : 0x89D9FF))
         selectedTextBackgroundColor = NSColor(rgb: light ? 0xC8E9FE : 0x285579)
         selectedTextForegroundColor = nativeForegroundColor

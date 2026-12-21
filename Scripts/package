@@ -16,24 +16,30 @@ fi
 stage=$(mktemp -d "$PWD/.build/package.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 folder="$stage/$name.app"
-mkdir -p "$folder/Contents"/{MacOS,Resources}
+mkdir -p "$folder/Contents"/{MacOS,Resources,Frameworks}
 cp Scripts/Info.plist "$folder/Contents/Info.plist"
-cp Vendor/SwiftTerm-LICENSE.txt THIRD_PARTY_NOTICES.md "$folder/Contents/Resources/"
+cp Vendor/{SwiftTerm,Sparkle}-LICENSE.txt THIRD_PARTY_NOTICES.md "$folder/Contents/Resources/"
 cp LICENSE "$folder/Contents/Resources/XTermPro-LICENSE.txt"
+gallery=(Sources/Wallpapers/*.png)
+[[ ${#gallery} -eq 7 ]] || { echo "Expected seven built-in wallpapers" >&2; exit 1; }
+mkdir "$folder/Contents/Resources/Wallpapers"
+cp "${gallery[@]}" "$folder/Contents/Resources/Wallpapers/"
 if [[ "$name" != "XTerm Pro" ]]; then
   plutil -replace CFBundleIdentifier -string local.xtermpro.desktop.lab "$folder/Contents/Info.plist"
   plutil -replace CFBundleDisplayName -string "$name" "$folder/Contents/Info.plist"
   plutil -replace CFBundleName -string "$name" "$folder/Contents/Info.plist"
   cp .build/debug/{XTermPro,XTPPrompt} "$folder/Contents/MacOS/"
+  products=.build/debug
 else
+  products=.build/arm64-apple-macosx/release
   for bin in XTermPro XTPPrompt; do
     lipo -create ".build/arm64-apple-macosx/release/$bin" ".build/x86_64-apple-macosx/release/$bin" -output "$folder/Contents/MacOS/$bin"
     exe="$folder/Contents/MacOS/$bin"
     for arch in arm64 x86_64; do lipo "$exe" -verify_arch "$arch"; done
     # The toolchain can add an unnecessary absolute development rpath.
-    # This app links only to system libraries. Sign after removing the path.
+    # Keep the app's own Frameworks path. Sign after removing developer paths.
     while IFS= read -r rpath; do
-      if [[ "$rpath" == */Developer/* || "$rpath" == /Users/* ]]; then
+      if [[ "$rpath" == */Developer/* || "$rpath" == /Users/* || "$rpath" == @loader_path ]]; then
         xcrun install_name_tool -delete_rpath "$rpath" "$exe"
       fi
     done < <(otool -l "$exe" | sed -n 's/^ *path \(.*\) (offset [0-9]*)$/\1/p' | sort -u)
@@ -45,6 +51,8 @@ else
     fi
   done
 fi
+ditto --norsrc "$products/Sparkle.framework" "$folder/Contents/Frameworks/Sparkle.framework"
+codesign --verify --deep --strict --all-architectures "$folder/Contents/Frameworks/Sparkle.framework"
 if [[ ! -f .build/XTermPro.icns || Scripts/Icon.swift -nt .build/XTermPro.icns ]]; then
   mkdir -p "$stage/XTermPro.iconset"
   swift Scripts/Icon.swift "$stage/XTermPro.iconset"
@@ -60,6 +68,7 @@ if [[ -e "$target" ]]; then mv "$target" "$stage/old.app";fi
 mv "$folder" "$target"
 if [[ "$name" == "XTerm Pro" ]]; then
   ditto -c -k --keepParent --norsrc "$target" "$stage/XTerm-Pro-universal.zip"
+  if [[ -e dist/appcast.xml ]]; then mv dist/appcast.xml "$stage/old-appcast.xml"; fi
   mv "$stage/XTerm-Pro-universal.zip" dist/XTerm-Pro-universal.zip
 fi
 echo "Built $target"

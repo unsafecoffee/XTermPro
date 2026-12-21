@@ -41,7 +41,7 @@ struct CaptureBox: NSViewRepresentable {
     func updateNSView(_ view: CaptureView, context: Context) {}
 }
 struct ShortcutSheet: View {
-    @ObservedObject var store: Catalog
+    @ObservedObject var draft: SettingsDraft
     var id: String
     var title: String
     @Local var signature = ""
@@ -50,7 +50,7 @@ struct ShortcutSheet: View {
     var body: some View {
         SheetShell(title, "keyboard", width: 456) {
             Text(L("按下新的快捷键", "Press the new shortcut")).foregroundStyle(Color.muted)
-            Text(signature.isEmpty ? store.prefs.combo(id).display : KeyCombo(signature).display)
+            Text(signature.isEmpty ? draft.prefs.combo(id).display : KeyCombo(signature).display)
                 .font(.system(size: 26, weight: .semibold, design: .rounded)).foregroundStyle(Color.ice)
                 .frame(maxWidth: .infinity, minHeight: 70).background(
                     Color.panel, in: RoundedRectangle(cornerRadius: 8)
@@ -62,7 +62,7 @@ struct ShortcutSheet: View {
                 Color.ice)
             Spacer()
             Button(L("取消", "Cancel")) { dismiss() }.buttonStyle(IceButton())
-            Button(L("保存", "Save")) { save() }.buttonStyle(IceButton(primary: true)).disabled(signature.isEmpty)
+            Button(L("确定", "OK")) { save() }.buttonStyle(IceButton(primary: true)).disabled(signature.isEmpty)
         }
     }
     func save() {
@@ -70,13 +70,13 @@ struct ShortcutSheet: View {
         let combo = KeyCombo(signature)
         guard KeyCombo.valid(signature, modified: !composer),
             !["cmd+q", "cmd+v", "cmd+x", "cmd+a", "cmd+c", "cmd+z", "cmd+,", "cmd+m", "cmd+h"].contains(signature),
-            !KeyMap.defaults.keys.contains(where: { $0 != id && store.prefs.combo($0).display == combo.display }),
-            !store.data.snippets.contains(where: { KeyCombo($0.shortcut).display == combo.display })
+            !KeyMap.defaults.keys.contains(where: { $0 != id && draft.prefs.combo($0).display == combo.display }),
+            !draft.store.data.snippets.contains(where: { KeyCombo($0.shortcut).display == combo.display })
         else {
             message = L("此组合无效或已被占用，请更换。", "Invalid or conflicting shortcut. Try another.")
             return
         }
-        store.set("key." + id, signature)
+        draft.set("key." + id, signature)
         dismiss()
     }
 }

@@ -49,13 +49,15 @@ final class ArchiveManager: ObservableObject {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
     }
     private var stateURL: URL { store.root.appendingPathComponent("Schedule.xtdata") }
-    var backupRoot: URL {
-        store.prefs["backup.path"].nilIfEmpty.map { URL(fileURLWithPath: $0.expandedPath) }
+    var backupRoot: URL { resolveBackupRoot(for: store.prefs) }
+    func resolveBackupRoot(for prefs: Preferences) -> URL {
+        prefs["backup.path"].nilIfEmpty.map { URL(fileURLWithPath: $0.expandedPath) }
             ?? store.root.appendingPathComponent("Backups")
     }
     var recoveryRoot: URL { store.root.appendingPathComponent("Recovery") }
-    var syncFolder: URL? {
-        guard store.prefs["storage"] != "local", let path = store.prefs["sync.path"].nilIfEmpty else { return nil }
+    var syncFolder: URL? { resolveSyncFolder(for: store.prefs) }
+    func resolveSyncFolder(for prefs: Preferences) -> URL? {
+        guard prefs["storage"] != "local", let path = prefs["sync.path"].nilIfEmpty else { return nil }
         return URL(fileURLWithPath: path).appendingPathComponent("XTerm Pro")
     }
     init(_ studio: Studio) { self.studio = studio }
@@ -78,6 +80,11 @@ final class ArchiveManager: ObservableObject {
         do { try Files.write(Files.encoded(status), to: stateURL) } catch { self.error(error.localizedDescription) }
     }
     func onChange(_ previous: Library, _ current: Library) {
+        if resolveSyncFolder(for: previous.preferences) != resolveSyncFolder(for: current.preferences) {
+            available = []
+            nextSyncCheck = .distantPast
+            syncAfter = nil
+        }
         guard !applying else { return }
         let modified =
             previous.hosts != current.hosts || previous.folders != current.folders

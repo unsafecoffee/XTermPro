@@ -5,6 +5,11 @@ struct Root: View {
     @ObservedObject var desk: Desk
     @ObservedObject var store: Catalog
     @ObservedObject var journal: Journal
+    @Local private var previewTheme: ColorScheme?
+    private var theme: ColorScheme {
+        if desk.section == .settings, !store.isLocked, let previewTheme { return previewTheme }
+        return store.prefs["theme"] == "light" ? .light : .dark
+    }
     var body: some View {
         Group {
             if store.isLocked {
@@ -40,7 +45,7 @@ struct Root: View {
                         if desk.section == .terminal, desk.command.isEmpty { desk.active?.view.focus() }
                     }
                 ) { modal in
-                    modal.body.preferredColorScheme(store.prefs["theme"] == "light" ? .light : .dark)
+                    modal.body.preferredColorScheme(theme)
                 }
                 .overlay(alignment: .top) {
                     if let hint = desk.dropHint ?? desk.toast {
@@ -70,7 +75,8 @@ struct Root: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity).foregroundStyle(Color.ink).background(Color.canvas)
-        .tint(.ice).preferredColorScheme(store.prefs["theme"] == "light" ? .light : .dark).ignoresSafeArea()
+        .onPreferenceChange(SettingsThemePreview.self) { previewTheme = $0 }
+        .tint(.ice).environment(\.colorScheme, theme).preferredColorScheme(theme).ignoresSafeArea()
     }
 }
 struct TopBar: View {
@@ -116,6 +122,11 @@ struct TopBar: View {
                     }.padding(.horizontal, text ? 11 : 9).frame(height: 32)
                         .foregroundStyle(id == desk.section ? Color.ice : Color.muted)
                         .background(id == desk.section ? Color.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(alignment: .topTrailing) {
+                            if id == .settings {
+                                UpdateIndicator(updates: desk.studio.updates).padding(3).allowsHitTesting(false)
+                            }
+                        }
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).help(id.label).accessibilityLabel(id.label)
             }

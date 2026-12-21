@@ -70,6 +70,7 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
     @Published var selectedResult: UUID?
     @Published var logFilter: UUID?
     @Published var settingsSection = "general"
+    private var beforeSettings = SectionID.terminal
     @Published var sidebarWidth: CGFloat = 223
     @Published var inspectorWidth: CGFloat = 274
     @Published var belowHeight: CGFloat = 270
@@ -222,7 +223,11 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
             win.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
         }
     }
+    func closeSettings() {
+        if section == .settings { activate(beforeSettings) }
+    }
     func activate(_ section: SectionID) {
+        if section == .settings, self.section != .settings { beforeSettings = self.section }
         self.section = section
         if section == .terminal {
             if active?.hasTerminal != true {
@@ -379,6 +384,12 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
         store.set("quickVisible", quickVisible ? "1" : "0")
     }
     func zoom(_ delta: Int) {
+        if let active, section == .terminal,
+            active.view.zoomSize != nil || active.host?.options.values["fontSize"] != nil
+        {
+            active.view.zoomText(delta)
+            return
+        }
         let n = delta == 0 ? 14 : (prefs.number("fontSize") + delta).clamped(9...44)
         store.set("fontSize", String(n))
     }

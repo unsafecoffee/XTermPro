@@ -1,6 +1,8 @@
 #!/bin/zsh
 set -eu
 cd "${0:A:h:h}"
+echo 'f5328479d1cc4474e22ee872b4bba05f1db736490aedf9edfa50cf07f98a6c15  Vendor/Sparkle-2.11.0.zip' | shasum -a 256 -c - >/dev/null
+if [[ "${1:-}" == "vendor" ]]; then exit 0; fi
 mkdir -p .build
 action="${1:-build}"
 shift || true
@@ -11,6 +13,7 @@ if [[ -d "$F/Testing.framework" ]]; then
   flags=(-Xswiftc -F -Xswiftc "$F" -Xswiftc -plugin-path -Xswiftc "$D/usr/lib/swift/host/plugins/testing")
   if [[ "$action" == "test" ]]; then flags+=(-Xlinker -F"$F" -Xlinker -rpath -Xlinker "$F"); fi
 fi
+if [[ "$action" == test ]]; then flags+=(-Xswiftc -DXTP_TEST_RESOURCES); fi
 # Keep Swift Testing's stdout separate from diagnostics until the process
 # exits. This prevents a driver warning from splitting a test's result line.
 code=0

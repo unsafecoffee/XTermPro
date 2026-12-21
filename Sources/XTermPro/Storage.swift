@@ -1,5 +1,6 @@
 import Combine
 import CommonCrypto
+import CoreGraphics
 import CryptoKit
 import Foundation
 
@@ -175,6 +176,7 @@ final class Catalog: ObservableObject {
     private(set) var needsUnlock = false
     private(set) var damaged = false
     private(set) var secrets = Secrets()
+    private(set) var wallpaper: CGImage?
     private var currentKey: Data?
     private var image: DiskImage?
     let root: URL
@@ -206,6 +208,9 @@ final class Catalog: ObservableObject {
                 data = initial
             }
             Language.english = prefs["language"] == "en"
+            if let url = prefs.wallpaperSource.file(in: root) {
+                wallpaper = TerminalWallpaper.read(url)
+            }
         } catch {
             issue = error.localizedDescription
             damaged = true
@@ -259,36 +264,90 @@ final class Catalog: ObservableObject {
         }
         isLocked = false
     }
-    func changeMaster(old: String, new: String) throws {
-        guard canSave else { throw Failure(L("请先解锁", "Unlock first")) }
-        if let salt = image?.salt { try unlockSecrets(key: Cipher.derive(old, salt: salt)) }
-        let salt = new.isEmpty ? nil : Cipher.randomKey()
-        let key: Data
-        if let salt { key = try Cipher.derive(new, salt: salt) } else { key = try deviceKey(create: true) }
-        try write(data, secrets, salt, image?.appLock, key)
-        currentKey = key
-        if salt != nil && Files.fm.fileExists(atPath: localKeyURL.path) { try Files.fm.removeItem(at: localKeyURL) }
-        objectWillChange.send()
+    // A settings window keeps only the prepared key or seal, never the entered passwords.
+    struct MasterEdit {
+        fileprivate let originalSalt: Data?
+        fileprivate let replacement: (salt: Data, key: Data)?
+        var enabled: Bool { replacement != nil }
     }
-    func changeLock(old: String, new: String) throws {
-        guard canSave, let key = currentKey else { throw Failure(L("请先解锁", "Unlock first")) }
+    struct LockEdit {
+        fileprivate let originalSalt: Data?
+        fileprivate let replacement: PasswordSeal?
+        var enabled: Bool { replacement != nil }
+    }
+    func prepareMaster(old: String, new: String) throws -> MasterEdit {
+        guard canSave, let image else { throw Failure(L("请先解锁", "Unlock first")) }
+        if let salt = image.salt {
+            _ = try Cipher.open(image.encrypted, key: Cipher.derive(old, salt: salt), context: "xtp.vault.1")
+        }
+        let replacement: (Data, Data)?
+        if new.isEmpty {
+            replacement = nil
+        } else {
+            let salt = Cipher.randomKey()
+            replacement = (salt, try Cipher.derive(new, salt: salt))
+        }
+        return MasterEdit(originalSalt: image.salt, replacement: replacement)
+    }
+    func prepareLock(old: String, new: String) throws -> LockEdit {
+        guard canSave else { throw Failure(L("请先解锁", "Unlock first")) }
         if let seal = image?.appLock { _ = try seal.read(old, purpose: "xtp.lock.1") }
         let lock = new.isEmpty ? nil : try PasswordSeal(Cipher.randomKey(), password: new, purpose: "xtp.lock.1")
-        try write(data, secrets, image?.salt, lock, key)
-        objectWillChange.send()
+        return LockEdit(originalSalt: image?.appLock?.salt, replacement: lock)
     }
-    func save(library: Library, values: Secrets, preserveRevision: Bool = false) throws {
-        guard canSave, let key = currentKey else {
+    func changeMaster(old: String, new: String) throws {
+        try save(library: data, values: secrets, preserveRevision: true, master: prepareMaster(old: old, new: new))
+    }
+    func changeLock(old: String, new: String) throws {
+        try save(library: data, values: secrets, preserveRevision: true, lock: prepareLock(old: old, new: new))
+    }
+    func save(
+        library: Library, values: Secrets, preserveRevision: Bool = false, wallpaperImage: CGImage? = nil,
+        master: MasterEdit? = nil, lock: LockEdit? = nil
+    ) throws {
+        guard canSave, var key = currentKey else {
             throw Failure(L("数据已锁定，变更未保存", "Data is locked. Changes not saved."))
         }
+        guard master.map({ $0.originalSalt == image?.salt }) ?? true,
+            lock.map({ $0.originalSalt == image?.appLock?.salt }) ?? true
+        else { throw Failure(L("密码已在其他窗口更改，请重新设置。", "Password changed in another window. Try again.")) }
         var next = library
         try next.validate()
         if !preserveRevision {
             next.revision = UUID()
             next.updated = Date()
         }
-        try write(next, values, image?.salt, image?.appLock, key)
+        var salt = image?.salt
+        var appLock = image?.appLock
+        if let lock { appLock = lock.replacement }
+        var createdDeviceKey = false
+        if let master {
+            salt = master.replacement?.salt
+            if let replacement = master.replacement {
+                key = replacement.key
+            } else {
+                createdDeviceKey = !Files.fm.fileExists(atPath: localKeyURL.path)
+                key = try deviceKey(create: true)
+            }
+        }
+        if master != nil || lock != nil, salt == nil, appLock == nil { next.preferences["touchID"] = "0" }
+        do {
+            try write(next, values, salt, appLock, key)
+        } catch {
+            if createdDeviceKey { try? Files.fm.removeItem(at: localKeyURL) }
+            throw error
+        }
+        currentKey = key
+        if master?.enabled == true, Files.fm.fileExists(atPath: localKeyURL.path) {
+            do { try Files.fm.removeItem(at: localKeyURL) } catch { issue = error.localizedDescription }
+        }
         let previous = data
+        if previous.preferences.wallpaperSource != next.preferences.wallpaperSource || wallpaperImage != nil {
+            wallpaper = wallpaperImage
+        }
+        if let id = previous.preferences.wallpaperID, id != next.preferences.wallpaperID {
+            try? Files.fm.removeItem(at: TerminalWallpaper.file(id, in: root))
+        }
         secrets = values
         Language.english = next.preferences["language"] == "en"
         data = next
