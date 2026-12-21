@@ -1,0 +1,207 @@
+# XTerm Pro User Guide
+
+## First connection
+
+XTerm Pro runs on macOS 14 or later. The initial language is Simplified Chinese. In `⌘,` open 通用 (General), select English and choose your theme. The sidebar manages sessions. The top bar switches between terminals, files, monitoring, logs and settings.
+
+### Try the local shell
+
+Press `⌘T` for a local zsh login shell. Run `echo hello`. This terminal runs on your Mac. Use `⌘=`, `⌘-` and `⌘0` to change or reset the font size.
+
+### Connect to a server
+
+Press `⌘N` to create a session. Enter a name, host and port, select SSH and a login method, then save and connect. Verify the first host fingerprint with your administrator over a trusted channel. Cancel if the identity is uncertain.
+
+Press `⌘L` for a temporary SSH session. Enter a host, `user@host`, `host:port` or `user@host:port`. Use brackets around IPv6 addresses with a port. A quick connection only enters the session tree when explicitly saved.
+
+### Reuse one login
+
+Choose Session → Shared credentials. Create an entry, enable Remember password if desired, and make it the default for new sessions. Check the selected account before connecting. Updates are used on the next login.
+
+## Sessions and accounts
+
+### Find hosts quickly
+
+Press `⇧⌘F` to search names, addresses, tags and notes. Separate words with spaces to require all terms. Double-click to connect. Drag folders or sessions to reorganize them. Right-click for IP copy, editing and duplication.
+
+Hold Command to select several sessions. In bulk edit, tick only the fields you intend to change. Changing the shared credential replaces individual login settings. Review the number of affected hosts first.
+
+### Authentication
+
+Choose password, key file, SSH Agent, keyboard-interactive or automatic authentication. Enter one-time codes for each challenge. The system OpenSSH client may apply your local SSH configuration or host aliases. The app saves credentials outside macOS Keychain.
+
+If a required credential or key is missing after migration, relink it before connecting. Keep passwords out of command text, labels, snippets and notes.
+
+### Connection policy
+
+Keepalive and reconnect have separate settings. Keepalive defaults to 30 seconds. Automatic retries are off initially. Check authentication or host identity errors manually. The default limit is four concurrent login attempts.
+
+## Tabs and layouts
+
+Open two tabs. Press `⌘D` for side by side, `⇧⌘D` for stacked panes and `⇧⌘0` for a single pane. Use the layout menu for a grid or tiling. Drag a separator to resize, or double-click a pane title to maximize and restore it.
+
+Drag a tab to reorder, move it into a pane or tear it off. Double-click a tab to rename it. Right-click for pinning, color, duplication and close options. Press `⌘B` for the sidebar.
+
+### Copy and paste
+
+Selection copies by default. Right-click pastes. Hold Shift and right-click for the context menu. Under Terminal & input, adjust mouse behavior, scrollback, cursor, highlight terms and UTF-8 or GBK encoding. Press `⌘F` to find text.
+
+Review multi-line pastes before sending. Inserting multiple lines without execution requires bracketed paste support on the target.
+
+### Workspaces
+
+Use Session → Workspaces to save tab combinations and pane layouts. Startup can show the home page, a local shell, restored tabs or restored connections. Restoring a layout does not resume remote processes, temporary shell state or synchronized typing.
+
+## Broadcast and jobs
+
+### Choose targets
+
+Press `⌘E` for the composer. Choose the current session, selected sessions, visible panes, current window, a folder or all connected sessions. Local and remote terminals have separate selections. Review the count, markers and list of targets.
+
+New connections are excluded from existing selections. Reconnecting a target requires a new selection. By default, sending resets the selection to the current session.
+
+### Try a read-only job
+
+Select two connected SSH tabs and enter `hostname`. Interactive mode sends text to the existing terminals. Sent means the input was delivered. To see separate output, errors, exit codes and durations, choose Run independently from the composer menu.
+
+Independent jobs start as the original login user in the default directory. They do not inherit interactive `cd`, nested SSH, privilege changes or temporary variables. Timeout defaults to 30 seconds. After a cancellation or timeout, verify remote state before retrying.
+
+### Keyboard input
+
+Enter sends the current line. Shift and Enter insert a line break. `⌘↩` sends all lines. Up and Down recall history. Esc returns to the terminal. The menu controls text-only mode, retention and automatic tiling.
+
+Synchronized typing sends keystrokes as you type. Check every terminal is at a normal prompt first. Turn it off before entering secrets. The app pauses on recognized authentication prompts and full-screen programs. Custom prompts may be missed and previously transmitted input cannot be recalled.
+
+## Files and folders
+
+### Drop on a terminal
+
+Drag files or folders from Finder. Review the actual file endpoint and remote folder before starting. The default uses the current directory reported through OSC 7. You can set a fixed folder or always ask in File transfer settings.
+
+Without a directory report, choose Read current directory at an idle prompt. Review the query before sending it. It needs `pwd`, `od`, `tr` and `sed`. You can also browse or enter an absolute path. No shell startup files are changed.
+
+Nested SSH, switched users and containers do not redirect the app’s file connection, tunnels or monitoring. Open a separate session to manage the second machine. After leaving a nested shell, verify the original host and user before confirming your return.
+
+### File manager
+
+Press `⌘U`. Choose dual panes, a bottom panel or a side panel. Drag local items to the remote pane to upload. Drag back to download. Transfer buttons, clipboard and Finder drops are also available.
+
+File-to-terminal and terminal-to-file following are separate options. The former sends a directory change at a recognized idle prompt. The latter needs reliable shell reports. File operations use the displayed path.
+
+### Multiple machines
+
+Under Files → Batch, select connected sessions or a group. Offline hosts require additional confirmation. For a shared remote path, choose a local folder for per-host download directories. Review each result and retry failed tasks separately.
+
+## Transfer protocols
+
+### Select a protocol
+
+SSH can reuse the login for SFTP. Standalone SFTP sessions are available. FTP sends credentials and contents in cleartext. Prefer SFTP or certificate-verified FTPS if supported. Explicit and implicit FTPS are available.
+
+Legacy SCP transfers bytes through system SCP. It still requires SFTP for metadata, directories and staging. Use SFTP for special paths, pause and resume.
+
+For Zmodem select Send or Receive in the SSH terminal menu or file panel. The app calls remote rz or sz on a dedicated SSH channel. No local installation is needed. Each task handles a regular file under 4 GiB and protects existing files. Manually typing rz or sz does not activate this feature.
+
+### Track progress
+
+The queue shows speed, progress, estimated time and outcome. Replace, skip or rename conflicts. Folders merge their contents. Normal transfers reject symbolic links and special files. Split very large folders into smaller jobs of up to 50,000 entries each.
+
+Integrity checks are on by default. When server-side SHA-256 is unavailable, verification can require another download. Zmodem reports frame-level checks. Interrupted transfers can leave hidden `.xtp-….part` files. Retry the original task with verification enabled to resume when supported. SCP and Zmodem have different capabilities.
+
+## Remote editing
+
+### Review changes
+
+Select a regular UTF-8 text file up to 4 MiB. The built-in editor includes line numbers, highlighting, search and replace. Review the diff before uploading.
+
+Backups are enabled by default. Check the original folder for the timestamped `.bak-` copy. Staged changes are read back and checked. When remote contents have changed, save the draft locally and reconcile it with a fresh version.
+
+### External editor
+
+An external editor uses a local temporary copy. Automatic upload watches for saves. When diff preview is enabled, confirmation is still required. Save and close the external file before closing its draft. Unused copies after a crash can be removed in Storage. Temporary copies may contain plaintext.
+
+### File actions
+
+Right-click to inspect, rename, copy a path or adjust permissions. Some features need remote utilities and appropriate privileges. Remote deletion bypasses the Mac Trash. Keep a separate backup for files with extended attributes, special ACLs or hard links.
+
+## Snippets and history
+
+Press `⇧⌘P` to search, reorder, edit or favorite snippets. Organize them using paths such as `System/Disk`. Some commands require specific Linux utilities. Assign a session scope for host-specific actions.
+
+Choose compose, preview or direct execution. Review imported scripts and check exported files for confidential information.
+
+### Define arguments
+
+Use `tail -n ${lines} /var/log/system.log` and choose lines in the parameters tab. Set 20 as the default with options `20,50,100`. Adapt the path to your system. Arguments are individually shell-quoted. Do not add another layer of quotes.
+
+Built-ins include `${IP}`, `${HOST}`, `${USER}` and `${NAME}`. Preview expands values per target. Compose uses the active session. Line-by-line mode runs an independent SSH job with complete commands, optional delays and stop-on-error.
+
+### History
+
+Press `⌘Y` to filter, recall and edit. Defaults are 2,000 entries and 180 days. Only recognized commands are captured. Full-screen programs and custom shells may limit recognition.
+
+## Logs and replay
+
+### Privacy
+
+Logs are on by default with 30-day retention. Recording and encrypted logging are separate opt-ins. Override logging per session or pause from the terminal status bar. History has its own switch.
+
+Filtering misses some sensitive content. Pause recording before displaying secrets. The clipboard, external editor cache and remote shell history are managed separately.
+
+### Review and export
+
+Filter by host, IP, user and time, then use text or regular-expression search. Export LOG, TXT, HTML, JSON or replay files. Protect exported copies. Encrypt new logs writes only the internal encrypted format for new segments. Existing files are unchanged. ZIP archives created before cleanup are managed separately.
+
+### Replay
+
+Enable recording before the session you want to review. Replay displays sanitized output lines with playback speed, seeking and idle skipping. It never executes commands. It cannot reproduce every cursor movement, full-screen program or redacted value.
+
+## Monitoring and tunnels
+
+Monitoring is off by default. Enable globally or for one session. Linux probes use the existing SSH connection every 10 seconds by default. No additional XTerm Pro agent is needed. Restricted accounts and other operating systems may lack some readings.
+
+Check the status bar, side panel or Monitoring overview. Rate counters require successive samples. The most recent 360 samples per connection stay in memory. Allow system notifications for threshold alerts. GPU readings depend on hardware and tools.
+
+### Inventory
+
+Maintain vendor, model, serial, location, management address and custom asset fields. Run manual collection from an authorized SSH session and review differences before saving.
+
+### SSH tunnels
+
+Use Session → SSH tunnels for local, remote and dynamic SOCKS5 forwarding. Confirm endpoints and ports before starting. The default bind address is loopback. Stop unused tunnels. Closing their SSH connection also interrupts forwarding.
+
+## Lock and backups
+
+### Three passwords
+
+Automatic decryption is the default. Local encrypted credentials and the device key are separate files in the app data folder. Access to both may reveal saved passwords. Choose a master password under Security for stronger at-rest protection.
+
+The master password unlocks the vault, the app password locks the interface and the backup password protects exported archives. Use `⌃⌘L` once locking is configured. Sleep, screen lock, inactivity and keeping connections are configurable. Touch ID requires compatible hardware and cannot replace the initial master password.
+
+### Move to another Mac
+
+In Backup & restore select the desired sessions, groups, credentials, keys, scripts, preferences, shortcuts, history or logs. Ordinary backups omit passwords and private keys by default. Accounts, keys, history and logs require backup encryption. Unencrypted archives can contain addresses, inventory and scripts.
+
+On the other Mac open the backup, unlock it and review the differences. Choose merge or replace and review the selected categories. The app creates a local recovery point first. Recheck accounts, keys and startup settings before connecting. Verify server identity separately.
+
+### Schedules and sync
+
+Automatic checks require an open and unlocked app. Options include daily, weekly, monthly, after changes and at version change. Protected automatic backups require a configured backup password. iCloud and custom locations exchange configuration snapshots for review. Addresses, notes and asset details are readable. Choose a trusted directory.
+
+## Shortcuts and support
+
+### Defaults
+
+`⌘N` New session   `⌘L` Quick connect   `⇧⌘F` Search sessions   `⌘T` Local shell
+
+`⌘D` Side by side   `⇧⌘D` Stacked   `⇧⌘0` Single pane   `⌘W` Close tab
+
+`⌘U` Files   `⌘E` Composer   `⌘Y` History   `⇧⌘P` Snippets   `⌘,` Settings
+
+Keyboard settings allow customization. Global summon and lock are optional. Change a shortcut if macOS or another app already uses it.
+
+### Troubleshooting
+
+Check protocol, port, username and referenced credentials. Ask an administrator to verify any changed fingerprint. For FTPS, check the hostname and certificate chain. If SSH works but file browsing fails, check SFTP subsystem access and folder permissions.
+
+Data is under `~/Library/Application Support/XTerm Pro` by default. Open it from Storage. Keep the vault, device key and log metadata together. Use Backup & restore to migrate. Move the app to Applications before enabling login startup. Closing the last window can keep sessions alive if background mode is enabled. Use `⌘Q` to quit.

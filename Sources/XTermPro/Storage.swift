@@ -1,0 +1,333 @@
+import Combine
+import CommonCrypto
+import CryptoKit
+import Foundation
+
+enum Files {
+    static let fm = FileManager.default
+    static var home: URL = {
+        #if DEBUG
+            if let lab = ProcessInfo.processInfo.environment["XTP_LAB"], lab.hasPrefix("/") {
+                return URL(fileURLWithPath: lab)
+            }
+            if Bundle.main.bundleIdentifier == "local.xtermpro.desktop.lab" {
+                return URL.applicationSupportDirectory.appendingPathComponent("XTerm Pro Lab", isDirectory: true)
+            }
+        #endif
+        return URL.applicationSupportDirectory.appendingPathComponent("XTerm Pro", isDirectory: true)
+    }()
+    static var logURL: URL { home.appendingPathComponent("Logs") }
+    static var cache: URL { home.appendingPathComponent("Cache") }
+    static var localBackup: URL { home.appendingPathComponent("Backups") }
+    static func ensure(_ directory: URL) throws {
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+    static func write(_ data: Data, to url: URL) throws {
+        try ensure(url.deletingLastPathComponent())
+        let tmp = url.deletingLastPathComponent().appendingPathComponent(".write-\(UUID().uuidString)")
+        guard fm.createFile(atPath: tmp.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        defer { try? fm.removeItem(at: tmp) }
+        let handle = try FileHandle(forWritingTo: tmp)
+        defer { try? handle.close() }
+        try handle.write(contentsOf: data)
+        try handle.synchronize()
+        guard rename(tmp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+    static func encoded<T: Encodable>(_ data: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(data)
+    }
+    static func directorySize(_ url: URL) -> Int64 {
+        guard
+            let cursor = fm.enumerator(
+                at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles])
+        else { return 0 }
+        var n: Int64 = 0
+        for case let file as URL in cursor {
+            if let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                values.isRegularFile == true
+            {
+                n += Int64(values.fileSize ?? 0)
+            }
+        }
+        return n
+    }
+    static func inside(_ base: URL, _ relative: String) throws -> URL {
+        guard !relative.hasPrefix("/"), relative.isLine, !relative.split(separator: "/").contains("..") else {
+            throw Failure(L("路径超出指定目录", "Path outside selected directory"))
+        }
+        let result = base.appendingPathComponent(relative).standardizedFileURL
+        let parent = base.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolved = result.resolvingSymlinksInPath().path
+        guard resolved.hasPrefix(parent + "/") else {
+            throw Failure(L("拒绝越界路径", "Path escapes the selected directory"))
+        }
+        return result
+    }
+    static func available(_ target: URL) -> URL {
+        var url = target
+        var n = 1
+        while fm.fileExists(atPath: url.path) {
+            let ext = target.pathExtension
+            url = target.deletingLastPathComponent().appendingPathComponent(
+                target.deletingPathExtension().lastPathComponent + " (\(n))" + (ext.isEmpty ? "" : "." + ext))
+            n += 1
+        }
+        return url
+    }
+}
+
+enum Cipher {
+    static func randomKey() -> Data { SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) } }
+    static func derive(_ pass: String, salt: Data) throws -> Data {
+        guard !pass.isEmpty, salt.count == 32 else { throw Failure(L("密码不能为空或数据损坏", "Empty password or invalid data")) }
+        var out = Data(count: 32)
+        let state = out.withUnsafeMutableBytes { dst in
+            salt.withUnsafeBytes { bytes in
+                pass.withCString { pwd in
+                    CCKeyDerivationPBKDF(
+                        CCPBKDFAlgorithm(kCCPBKDF2), pwd, pass.utf8.count,
+                        bytes.bindMemory(to: UInt8.self).baseAddress, salt.count,
+                        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                        600_000, dst.bindMemory(to: UInt8.self).baseAddress, 32)
+                }
+            }
+        }
+        guard state == kCCSuccess else { throw Failure(L("无法解锁数据", "Key derivation failed")) }
+        return out
+    }
+    static func seal(_ data: Data, key: Data, context: String) throws -> Data {
+        guard key.count == 32,
+            let result = try AES.GCM.seal(data, using: SymmetricKey(data: key), authenticating: context.utf8Data)
+                .combined
+        else {
+            throw Failure(L("加密失败", "Encryption failed"))
+        }
+        return result
+    }
+    static func open(_ data: Data, key: Data, context: String) throws -> Data {
+        guard key.count == 32,
+            let result = try? AES.GCM.open(
+                AES.GCM.SealedBox(combined: data), using: SymmetricKey(data: key), authenticating: context.utf8Data)
+        else { throw Failure(L("密码不正确或数据有损坏", "Incorrect password or corrupted data")) }
+        return result
+    }
+}
+struct PasswordSeal: Codable {
+    var salt: Data
+    var data: Data
+    init(_ content: Data, password: String, purpose: String) throws {
+        salt = Cipher.randomKey()
+        data = try Cipher.seal(content, key: Cipher.derive(password, salt: salt), context: purpose)
+    }
+    func read(_ password: String, purpose: String) throws -> Data {
+        try Cipher.open(data, key: Cipher.derive(password, salt: salt), context: purpose)
+    }
+}
+
+struct Secrets: Codable {
+    var entries: [String: String] = [:]
+    var logKey = Cipher.randomKey()
+    var backupPassword: String?
+    subscript(_ id: UUID) -> String? {
+        get { entries[id.uuidString] }
+        set { entries[id.uuidString] = newValue?.nilIfEmpty }
+    }
+}
+struct DiskImage: Codable {
+    var library: Library
+    var salt: Data?
+    var encrypted: Data
+    var appLock: PasswordSeal?
+}
+struct Identity {
+    let host: Host
+    let password: String?
+    var authID: UUID { host.credential ?? host.id }
+}
+final class Catalog: ObservableObject {
+    @Published private(set) var data = Library()
+    @Published private(set) var isLocked = false
+    @Published var issue: String?
+    private(set) var needsUnlock = false
+    private(set) var damaged = false
+    private(set) var secrets = Secrets()
+    private var currentKey: Data?
+    private var image: DiskImage?
+    let root: URL
+    private var archiveURL: URL { root.appendingPathComponent("Library.xtdata") }
+    private var localKeyURL: URL { root.appendingPathComponent(".device") }
+    var prefs: Preferences { data.preferences }
+    var hasMaster: Bool { image?.salt != nil }
+    var lockConfigured: Bool { image?.appLock != nil || hasMaster }
+    var appPasswordSet: Bool { image?.appLock != nil }
+    var canSave: Bool { !damaged && currentKey != nil && !isLocked }
+    var onLibraryUpdate: ((Library, Library) -> Void)?
+
+    init(root: URL = Files.home) {
+        self.root = root
+        do {
+            try Files.ensure(root)
+            if Files.fm.fileExists(atPath: archiveURL.path) {
+                let stored = try JSONDecoder().decode(DiskImage.self, from: Data(contentsOf: archiveURL))
+                try stored.library.validate()
+                image = stored
+                data = stored.library
+                if stored.salt == nil { try unlockSecrets(key: deviceKey(create: false)) } else { needsUnlock = true }
+                isLocked = needsUnlock || stored.appLock != nil
+            } else {
+                currentKey = try deviceKey(create: true)
+                var initial = Library()
+                initial.snippets = Presets.all()
+                try write(initial, secrets, nil, nil, currentKey!)
+                data = initial
+            }
+            Language.english = prefs["language"] == "en"
+        } catch {
+            issue = error.localizedDescription
+            damaged = true
+            isLocked = true
+        }
+    }
+    private func deviceKey(create: Bool) throws -> Data {
+        if Files.fm.fileExists(atPath: localKeyURL.path) {
+            let d = try Data(contentsOf: localKeyURL)
+            guard d.count == 32 else { throw Failure(L("本机解密材料损坏", "Invalid local key")) }
+            return d
+        }
+        guard create else {
+            throw Failure(L("本机解密文件丢失，请从加密备份恢复", "Device file missing. Restore from encrypted backup."))
+        }
+        let key = Cipher.randomKey()
+        try Files.write(key, to: localKeyURL)
+        return key
+    }
+    private func unlockSecrets(key: Data) throws {
+        guard let image else { throw CocoaError(.fileReadCorruptFile) }
+        let bytes = try Cipher.open(image.encrypted, key: key, context: "xtp.vault.1")
+        let decoded = try JSONDecoder().decode(Secrets.self, from: bytes)
+        guard decoded.logKey.count == 32 else { throw CocoaError(.fileReadCorruptFile) }
+        secrets = decoded
+        currentKey = key
+        needsUnlock = false
+    }
+    private func write(_ next: Library, _ value: Secrets, _ salt: Data?, _ lock: PasswordSeal?, _ key: Data) throws {
+        let box = try Cipher.seal(Files.encoded(value), key: key, context: "xtp.vault.1")
+        let state = DiskImage(library: next, salt: salt, encrypted: box, appLock: lock)
+        try Files.write(Files.encoded(state), to: archiveURL)
+        image = state
+    }
+    func lock() { if lockConfigured { isLocked = true } }
+    func unlock(_ password: String, biometric: Bool = false) throws {
+        guard !damaged else { throw Failure(issue ?? "Unavailable") }
+        if needsUnlock {
+            guard let salt = image?.salt else { throw CocoaError(.fileReadCorruptFile) }
+            try unlockSecrets(key: Cipher.derive(password, salt: salt))
+            if image?.appLock != nil {
+                objectWillChange.send()
+                return
+            }
+        } else if !biometric {
+            if let lock = image?.appLock {
+                _ = try lock.read(password, purpose: "xtp.lock.1")
+            } else if let salt = image?.salt {
+                try unlockSecrets(key: Cipher.derive(password, salt: salt))
+            }
+        }
+        isLocked = false
+    }
+    func changeMaster(old: String, new: String) throws {
+        guard canSave else { throw Failure(L("请先解锁", "Unlock first")) }
+        if let salt = image?.salt { try unlockSecrets(key: Cipher.derive(old, salt: salt)) }
+        let salt = new.isEmpty ? nil : Cipher.randomKey()
+        let key: Data
+        if let salt { key = try Cipher.derive(new, salt: salt) } else { key = try deviceKey(create: true) }
+        try write(data, secrets, salt, image?.appLock, key)
+        currentKey = key
+        if salt != nil && Files.fm.fileExists(atPath: localKeyURL.path) { try Files.fm.removeItem(at: localKeyURL) }
+        objectWillChange.send()
+    }
+    func changeLock(old: String, new: String) throws {
+        guard canSave, let key = currentKey else { throw Failure(L("请先解锁", "Unlock first")) }
+        if let seal = image?.appLock { _ = try seal.read(old, purpose: "xtp.lock.1") }
+        let lock = new.isEmpty ? nil : try PasswordSeal(Cipher.randomKey(), password: new, purpose: "xtp.lock.1")
+        try write(data, secrets, image?.salt, lock, key)
+        objectWillChange.send()
+    }
+    func save(library: Library, values: Secrets, preserveRevision: Bool = false) throws {
+        guard canSave, let key = currentKey else {
+            throw Failure(L("数据已锁定，变更未保存", "Data is locked. Changes not saved."))
+        }
+        var next = library
+        try next.validate()
+        if !preserveRevision {
+            next.revision = UUID()
+            next.updated = Date()
+        }
+        try write(next, values, image?.salt, image?.appLock, key)
+        let previous = data
+        secrets = values
+        Language.english = next.preferences["language"] == "en"
+        data = next
+        onLibraryUpdate?(previous, next)
+    }
+    @discardableResult
+    func change(_ edit: (inout Library, inout Secrets) throws -> Void) -> Bool {
+        do {
+            var next = data
+            var values = secrets
+            try edit(&next, &values)
+            try save(library: next, values: values)
+            return true
+        } catch {
+            issue = error.localizedDescription
+            return false
+        }
+    }
+    @discardableResult func update(_ edit: (inout Library) throws -> Void) -> Bool {
+        change { next, _ in try edit(&next) }
+    }
+    func set(_ key: String, _ value: String) { if prefs[key] != value { update { $0.preferences[key] = value } } }
+    func toggle(_ key: String) { set(key, prefs.enabled(key) ? "0" : "1") }
+    func resolve(_ host: Host) throws -> Identity {
+        guard !isLocked else { throw Failure(L("请解锁", "Unlock first")) }
+        let h = try data.resolved(host)
+        return Identity(host: h, password: h.login.remember ? secrets[h.credential ?? h.id] : nil)
+    }
+    func rememberRecent(_ id: UUID) {
+        guard data.hosts[id: id] != nil, data.recents.first != id else { return }
+        update { $0.recents = Array(([id] + $0.recents.filter { $0 != id }).prefix(50)) }
+    }
+    func saveHost(_ item: Host, password: String?) -> Bool {
+        change { d, s in
+            var v = item
+            v.normalize()
+            try v.validate()
+            if v.credential != nil {
+                v.login = Login()
+                s[v.id] = nil
+            } else if !v.login.remember {
+                s[v.id] = nil
+            } else if let password {
+                s[v.id] = password
+            }
+            d.hosts.upsert(v)
+        }
+    }
+    func saveCredential(_ item: Credential, password: String?, makeDefault: Bool) -> Bool {
+        change { d, s in
+            try item.login.validate()
+            guard !item.name.clean.isEmpty else { throw Failure(L("请填写凭据名称", "Enter a name")) }
+            d.credentials.upsert(item)
+            if makeDefault {
+                d.defaultCredential = item.id
+            } else if d.defaultCredential == item.id {
+                d.defaultCredential = nil
+            }
+            if !item.login.remember { s[item.id] = nil } else if let password { s[item.id] = password }
+        }
+    }
+}

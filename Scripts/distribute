@@ -1,0 +1,104 @@
+#!/bin/zsh
+# Package only the explicit, portable sources. Never include .build or user data.
+set -euo pipefail
+cd "${0:A:h:h}"
+app="XTerm Pro.app"
+zipname=XTerm-Pro-universal.zip
+diskname=XTerm-Pro-universal.dmg
+sourcezip=XTerm-Pro-source.zip
+if [[ "${1:-}" != "--use-built" ]]; then
+    Scripts/package
+fi
+stage=$(mktemp -d "$PWD/.build/distribute.XXXXXXXX")
+mount="$stage/check"
+mounted=0
+cleanup() {
+    if (( mounted )); then
+        hdiutil detach "$mount" -quiet || return 1
+    fi
+    rm -rf "$stage"
+}
+trap cleanup EXIT
+test -d "dist/$app"
+test -f "dist/$zipname"
+verify_app() {
+    local bundle="$1"
+    plutil -lint "$bundle/Contents/Info.plist"
+    codesign --verify --deep --strict --all-architectures "$bundle"
+    for bin in XTermPro XTPPrompt; do
+        local exe="$bundle/Contents/MacOS/$bin"
+        for arch in arm64 x86_64; do lipo "$exe" -verify_arch "$arch"; done
+        test -x "$exe"
+        if otool -L "$exe" | grep -E '^[[:space:]]+(/Users/|/opt/|/usr/local/|/Library/Developer/)' ; then
+            echo "Unexpected dependency outside macOS" >&2
+            exit 1
+        fi
+    done
+    for item in XTermPro.icns Guide.md Guide.en.md SwiftTerm-LICENSE.txt XTermPro-LICENSE.txt THIRD_PARTY_NOTICES.md; do
+        test -s "$bundle/Contents/Resources/$item"
+    done
+    cmp LICENSE "$bundle/Contents/Resources/XTermPro-LICENSE.txt"
+    cmp Vendor/SwiftTerm-LICENSE.txt "$bundle/Contents/Resources/SwiftTerm-LICENSE.txt"
+    cmp THIRD_PARTY_NOTICES.md "$bundle/Contents/Resources/THIRD_PARTY_NOTICES.md"
+    cmp Docs/使用手册.md "$bundle/Contents/Resources/Guide.md"
+    cmp Docs/Guide.en.md "$bundle/Contents/Resources/Guide.en.md"
+    cmp "$bundle/Contents/MacOS/XTermPro" "dist/$app/Contents/MacOS/XTermPro"
+    cmp "$bundle/Contents/MacOS/XTPPrompt" "dist/$app/Contents/MacOS/XTPPrompt"
+}
+verify_app "dist/$app"
+unzip -tq "dist/$zipname"
+mkdir "$stage/extracted" "$stage/volume" "$mount"
+ditto -x -k "dist/$zipname" "$stage/extracted"
+verify_app "$stage/extracted/$app"
+
+ditto --norsrc "dist/$app" "$stage/volume/$app"
+ln -s /Applications "$stage/volume/Applications"
+cp Docs/安装说明.txt "$stage/volume/"
+hdiutil create -quiet -volname "XTerm Pro" -format UDZO -fs HFS+ -srcfolder "$stage/volume" "$stage/$diskname"
+hdiutil verify -quiet "$stage/$diskname"
+hdiutil attach -readonly -quiet -nobrowse -noautoopen -mountpoint "$mount" "$stage/$diskname"
+mounted=1
+verify_app "$mount/$app"
+[[ "$(readlink "$mount/Applications")" == "/Applications" ]]
+cmp "$mount/安装说明.txt" "Docs/安装说明.txt"
+hdiutil detach "$mount" -quiet
+mounted=0
+
+src="$stage/XTermPro"
+mkdir "$src"
+for item in Sources Vendor Scripts Docs Tests Package.swift README.md README.en.md LICENSE THIRD_PARTY_NOTICES.md CONTRIBUTING.md SECURITY.md .github build.command .gitignore .swift-format .clang-format; do
+    ditto --norsrc "$item" "$src/$item"
+done
+find "$src" -type f \( -name '*.pyc' -o -name .DS_Store \) -delete
+find "$src" -type d -name __pycache__ -empty -delete
+if find "$src" \( -name .build -o -name .git -o -name .device -o -name '*.xtdata' -o -name '*.pem' -o -name '*.key' -o -name '.env*' -o -name '*.p12' -o -name '*.pfx' -o -name '*.log' -o -name '*.xtlog' -o -name '*.xtplay' -o -name '*.xtp' -o -name 'known_hosts*' -o -name 'id_rsa' -o -name 'id_ed25519' -o -type l \) -print | grep .; then
+    echo "Unwanted generated files, local configuration or links" >&2
+    exit 1
+fi
+# Mark non-ASCII paths as UTF-8 for readers outside macOS, retaining executable bits.
+python3 - "$src" "$stage/$sourcezip" <<'ZIP_PY'
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
+import subprocess
+import sys
+
+source = Path(sys.argv[1])
+members = sorted(f.relative_to(source) for f in source.rglob("*") if f.is_file())
+if Path(".git").exists():
+    tracked = subprocess.check_output(["git", "ls-files", "-z"]).decode().split(chr(0))
+    extras = {f.as_posix() for f in members}.difference(tracked)
+    if extras:
+        raise SystemExit("Untracked files in source archive: " + ", ".join(sorted(extras)))
+
+with ZipFile(sys.argv[2], "x", compression=ZIP_DEFLATED) as archive:
+    for name in members:
+        archive.write(source / name, (Path(source.name) / name).as_posix())
+ZIP_PY
+unzip -tq "$stage/$sourcezip"
+mv "$stage/$sourcezip" "$stage/$diskname" dist/
+(
+    cd dist
+    shasum -a 256 "$zipname" "$diskname" "$sourcezip" >SHA256SUMS.txt
+    shasum -a 256 -c SHA256SUMS.txt
+)
+echo "Verified app, ZIP, DMG and source archive."

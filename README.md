@@ -1,2 +1,64 @@
-# XTermPro
-Native SSH client for macOS with split terminals, batch commands, SFTP, FTP and server monitoring. Built with SwiftUI and AppKit.
+<p align="center"><img src="Docs/Images/icon.png" width="92" height="92" alt="XTerm Pro"></p>
+<h1 align="center">XTerm Pro</h1>
+<p align="center">在一个 macOS 窗口里连接服务器、对照终端输出、批量执行命令和传文件。</p>
+<p align="center">
+  <a href="https://github.com/unsafecoffee/XTermPro/releases/latest"><strong>下载 Mac 版</strong></a> ·
+  <a href="Docs/使用手册.md">中文手册</a> ·
+  <a href="README.en.md">English</a> ·
+  <a href="LICENSE">MIT</a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Docs/Images/split-zh-dark.png">
+  <img src="Docs/Images/split-zh-light.png" alt="在两个 SSH 分屏里对照 web-01 和 web-02 的运行状态，并准备向两台主机发送磁盘用量查询" width="100%">
+</picture>
+
+[深色界面](Docs/Images/split-zh-dark.png) · [浅色界面](Docs/Images/split-zh-light.png)　图中主机与输出均为演示数据。
+
+## 安装
+
+需要 **macOS 14 或更高版本**。Apple Silicon 和 Intel 共用一个安装包。
+
+1. 下载 [DMG](https://github.com/unsafecoffee/XTermPro/releases/latest/download/XTerm-Pro-universal.dmg) 或 [ZIP](https://github.com/unsafecoffee/XTermPro/releases/latest/download/XTerm-Pro-universal.zip)。
+2. 在下载目录运行 `shasum -a 256 XTerm-Pro-universal.dmg`，与同一版本的 [SHA256SUMS.txt](https://github.com/unsafecoffee/XTermPro/releases/latest/download/SHA256SUMS.txt) 比对。使用 ZIP 时请换成对应文件名。
+3. 打开 DMG 或解压 ZIP，把 **XTerm Pro** 拖到「应用程序」。
+4. 打开应用，按 `⌘T` 试用本地终端，或按 `⌘N` 添加 SSH 会话。首次连接请通过可信渠道核实主机指纹。
+
+> **签名说明**　v1.0.0 使用本机临时签名，尚未使用 Apple Developer ID 签名或公证。macOS 可能阻止打开下载的应用。可按下文从源码在本机构建，无需关闭系统安全保护。
+
+## 日常操作
+
+| 任务 | 如何使用 |
+| --- | --- |
+| 管理几百台服务器 | 按文件夹、标签和收藏整理会话。用 `⇧⌘F` 搜索，或按 `⌘L` 输入 `user@host:22` 临时连接。公共凭据可供多条会话复用。 |
+| 对照多台主机 | 多标签与多窗口可独立工作。用 `⌘D` 左右分屏，把常用布局保存为工作区。 |
+| 批量发命令 | 按 `⌘E` 打开撰写栏，选择目标，核对主机名后发送。用「独立执行并汇总」查看每台主机的输出、退出码和耗时。 |
+| 上传与编辑文件 | 直接把文件拖入 SSH 终端。远端 Shell 通过 OSC 7 报告目录时自动预填，否则手动选择。`⌘U` 打开文件管理，支持 SFTP、FTP、FTPS 等协议。 |
+| 检查运行状态 | 按需开启 Linux 监控，查看资源使用情况和告警。日志、终端回放、SSH 隧道、快捷脚本和加密备份均可在应用内管理。 |
+
+初始语言为简体中文。用 `⌘,` 切换语言和主题。独立任务从登录用户的默认目录启动。终端里再次执行 `ssh` 或进入容器时，文件操作仍指向原连接，上传前请核对目标。
+
+## 本机数据与安全
+
+- 数据默认位于 `~/Library/Application Support/XTerm Pro`。记住的密码在本机加密保存，不写入 macOS 钥匙串。默认自动解密，能同时取得凭据库和本机解密材料的人可能读出密码。共用设备建议启用主密码。
+- 日志默认开启，保留 30 天。新日志加密和回放录制需另行开启。处理敏感数据前可暂停记录，输入密码前请关闭同步输入。
+- 普通 FTP 明文传输账号、密码和文件，优先使用 SFTP 或验证证书的 FTPS。请勿把真实会话、密钥或完整日志贴到公开 Issue。
+
+## 从源码构建
+
+在安装了 Swift 6 和 macOS SDK 的 Mac 上执行以下命令。可使用 Xcode 或 Command Line Tools。项目已附带 SwiftTerm，应用构建无需额外下载依赖。
+
+```sh
+git clone https://github.com/unsafecoffee/XTermPro.git
+cd XTermPro
+./build.command
+open "dist/XTerm Pro.app"
+```
+
+构建脚本会打包两个架构的主程序、认证助手、图标、双语手册和许可文件。运行 `Scripts/verify test` 执行基础测试。完整协议测试和分发步骤见[贡献指南](CONTRIBUTING.md)。
+
+## 文档和许可
+
+[安装说明](Docs/安装说明.txt) · [使用手册](Docs/使用手册.md) · [开发说明](Docs/开发说明.md) · [验收记录](Docs/验收报告.md) · [安全说明](SECURITY.md) · [提交反馈](https://github.com/unsafecoffee/XTermPro/issues/new/choose)
+
+XTerm Pro 采用 [MIT 许可证](LICENSE)。随附的 SwiftTerm 保留[上游许可](Vendor/SwiftTerm-LICENSE.txt)，详见[第三方声明](THIRD_PARTY_NOTICES.md)。

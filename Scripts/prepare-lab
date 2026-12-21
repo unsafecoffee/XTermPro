@@ -1,0 +1,39 @@
+#!/bin/zsh
+# Optional integration test tools only. No elevated privileges or global packages.
+set -euo pipefail
+cd "${0:A:h:h}"
+umask 077
+mkdir -p .build/lab
+python="${XTP_PYTHON:-$(command -v python3)}"
+virtual="$PWD/.build/lab/py"
+if [[ ! -x "$virtual/bin/python3" ]]; then
+    "$python" -c 'import sys; assert sys.version_info[:2] >= (3,10), "Use Python 3.10+ with XTP_PYTHON"'
+    "$python" -m venv "$virtual"
+fi
+"$virtual/bin/python3" -m pip install --disable-pip-version-check -r Tests/Lab/requirements.txt
+
+# lrzsz is a separate test peer, never linked or packaged with the application.
+rev="868f72a91ae09a5cbe8bc0d949de92419a326584"
+out="$PWD/.build/lab"
+src="$out/lrzsz-src"
+if [[ ! -d "$src/.git" ]]; then
+    git init -q "$src"
+    git -C "$src" remote add origin https://github.com/UweOhse/lrzsz.git
+    git -C "$src" fetch --depth=1 origin "$rev"
+    git -C "$src" checkout --detach FETCH_HEAD
+fi
+[[ "$(git -C "$src" rev-parse HEAD)" == "$rev" ]] || { echo 'Unexpected lrzsz revision' >&2; exit 1; }
+cd "$src/src"
+cat >config.h <<'END'
+#define HAVE_GETOPT_LONG 1
+#define HAVE_O_NOFOLLOW 1
+#define SYSLOG_FACILITY LOG_USER
+#define PACKAGE "lrzsz"
+#define VERSION "0.13.1"
+#define PACKAGE_VERSION VERSION
+#define LOCALEDIR "."
+END
+for binary in lrz lsz; do
+    xcrun clang -O2 -std=c11 -I. "$binary.c" timing.c zperr.c zreadline.c crctab.c rbsb.c zm.c protname.c lsyslog.c canit.c stats.c util.c -o "$out/$binary"
+done
+echo "Ready. Use XTP_FULL_TESTS=1 Scripts/lab to test all protocols."

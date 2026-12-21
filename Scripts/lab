@@ -1,0 +1,37 @@
+#!/bin/zsh
+set -eu
+cd "$(dirname "$0")/.."
+umask 077
+mkdir -p .build/lab
+export PYTHONDONTWRITEBYTECODE=1
+py="${XTP_PYTHON:-$PWD/.build/lab/py/bin/python3}"
+unset PYTHONPATH XTP_TLS XTP_Z
+if ! [[ -x "$py" ]] || ! "$py" -c 'import cryptography,asyncssh,pyftpdlib' 2>/dev/null; then
+    echo "Missing integration fixtures. Run Scripts/prepare-lab or set XTP_PYTHON." >&2
+    exit 1
+fi
+if "$py" -c 'from pyftpdlib.handlers import TLS_FTPHandler' 2>/dev/null; then export XTP_TLS=1;fi
+if [[ -x .build/lab/lrz && -x .build/lab/lsz ]]; then export XTP_Z=1;fi
+if [[ "${XTP_FULL_TESTS:-0}" == 1 && ( -z "${XTP_TLS:-}" || -z "${XTP_Z:-}" ) ]]; then
+  echo "Missing TLS or Zmodem test dependencies. Run Scripts/prepare-lab." >&2
+  exit 1
+fi
+export XTP_FIXTURE=$(mktemp -d "$PWD/.build/lab/server.XXXXXXXX")
+"$py" Tests/Lab/server.py "$XTP_FIXTURE" >.build/lab/server.log 2>&1 &
+pid=$!
+trap 'kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true; "$py" -c "import shutil,os;shutil.rmtree(os.environ[\"XTP_FIXTURE\"])"' EXIT
+for n in {1..100}; do
+  kill -0 $pid 2>/dev/null || break
+  if [[ -s "$XTP_FIXTURE/port" && -s "$XTP_FIXTURE/ftp" ]]; then break; fi
+  sleep 0.1
+done
+if [[ ! -s "$XTP_FIXTURE/port" || ! -s "$XTP_FIXTURE/ftp" ]]; then cat .build/lab/server.log;exit 1;fi
+export XTP_HELPER="${XTP_HELPER:-$PWD/.build/debug/XTPPrompt}"
+if [[ "$#" -gt 0 && "$1" == "window" ]]; then
+    Scripts/package debug
+    export XTP_LAB="$XTP_FIXTURE/desktop"
+    XTP_UI_PREPARE=1 Scripts/verify test --filter makeWindowFixture
+    ".build/XTerm Pro Lab.app/Contents/MacOS/XTermPro" >.build/window.log 2>&1
+else
+    Scripts/verify test "$@"
+fi

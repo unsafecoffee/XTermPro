@@ -1,0 +1,24 @@
+#!/bin/zsh
+set -eu
+cd "${0:A:h:h}"
+mkdir -p .build
+action="${1:-build}"
+shift || true
+D=$(xcode-select -p)
+F="$D/Library/Developer/Frameworks"
+flags=()
+if [[ -d "$F/Testing.framework" ]]; then
+  flags=(-Xswiftc -F -Xswiftc "$F" -Xswiftc -plugin-path -Xswiftc "$D/usr/lib/swift/host/plugins/testing")
+  if [[ "$action" == "test" ]]; then flags+=(-Xlinker -F"$F" -Xlinker -rpath -Xlinker "$F"); fi
+fi
+# Keep Swift Testing's stdout separate from diagnostics until the process
+# exits. This prevents a driver warning from splitting a test's result line.
+code=0
+swift "$action" --build-system native -j 6 "$flags[@]" "$@" >".build/$action.stdout" 2>".build/$action.stderr" || code=$?
+cat ".build/$action.stderr" ".build/$action.stdout" >".build/$action.log"
+if [[ "$code" != 0 ]]; then
+  grep -E '^(/|error:|macro expansion .*error:)' ".build/$action.log" | sort -u | head -80
+  tail -10 ".build/$action.log"
+  exit 1
+fi
+tail -8 ".build/$action.log"
