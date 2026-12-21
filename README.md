@@ -5,7 +5,7 @@
   <a href="https://github.com/unsafecoffee/XTermPro/releases/latest"><strong>下载 Mac 版</strong></a> ·
   <a href="Docs/使用手册.md">中文手册</a> ·
   <a href="README.en.md">English</a> ·
-  <a href="LICENSE">MIT</a>
+  <a href="LICENSE">MITNC-1.0</a>
 </p>
 
 <picture>
@@ -24,7 +24,7 @@
 3. 打开 DMG 或解压 ZIP，把 **XTerm Pro** 拖到「应用程序」。
 4. 打开应用，按 `⌘T` 试用本地终端，或按 `⌘N` 添加 SSH 会话。首次连接请通过可信渠道核实主机指纹。
 
-> **签名说明**　v1.0.0 使用本机临时签名，尚未使用 Apple Developer ID 签名或公证。macOS 可能阻止打开下载的应用。可按下文从源码在本机构建，无需关闭系统安全保护。
+> **签名说明**　v1.0.1 使用本机临时签名，尚未使用 Apple Developer ID 签名或公证。macOS 可能阻止打开下载的应用。可按下文从源码在本机构建，无需关闭系统安全保护。
 
 ## 日常操作
 
@@ -61,4 +61,8 @@ open "dist/XTerm Pro.app"
 
 [安装说明](Docs/安装说明.txt) · [使用手册](Docs/使用手册.md) · [开发说明](Docs/开发说明.md) · [验收记录](Docs/验收报告.md) · [安全说明](SECURITY.md) · [提交反馈](https://github.com/unsafecoffee/XTermPro/issues/new/choose)
 
-XTerm Pro 采用 [MIT 许可证](LICENSE)。随附的 SwiftTerm 保留[上游许可](Vendor/SwiftTerm-LICENSE.txt)，详见[第三方声明](THIRD_PARTY_NOTICES.md)。
+从 v1.0.1 起，XTerm Pro 的原创代码和文档采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。此版本公开源码，但因限制特定主体使用，不符合 [OSI 开源定义第 5 条](https://opensource.org/osd)。
+
+第 2 条排除 Anthropic 及其关联方、代表它们行事的人员，以及为它们利益运行的 Claude、Claude Code 等系统。独立用户可为与 Anthropic 无关的自身用途选择工具。再分发和衍生作品须保留第 2 条限制。
+
+[v1.0.0](https://github.com/unsafecoffee/XTermPro/blob/v1.0.0/LICENSE) 发布时采用的 MIT 许可保持不变。SwiftTerm 保留其[上游 MIT 许可](Vendor/SwiftTerm-LICENSE.txt)，详见[第三方声明](THIRD_PARTY_NOTICES.md)。

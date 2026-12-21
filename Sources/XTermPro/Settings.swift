@@ -65,7 +65,7 @@ enum SettingsID: String, Identifiable, CaseIterable {
             return
                 "iCloud 同步 迁移 配置 位置 目录 定时 导入 导出 备份 密码 恢复 共享 私钥 sync password export import restore schedule credentials"
         case .storage: return "偏好设置 数据 目录 容量 缓存 临时文件 清理 空间 重置 cache data disk preferences reset"
-        case .about: return "许可证 许可 版本 帮助 使用手册 说明书 SwiftTerm help version licenses guide"
+        case .about: return "许可证 许可 版本 帮助 使用手册 说明书 MITNC SwiftTerm help version licenses guide"
         }
     }
     func contains(_ q: String) -> Bool {
@@ -837,7 +837,7 @@ extension SettingsPage {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("XTerm Pro").font(.title.bold())
                     Text(
-                        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0")
+                        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.1")
                             + "    ·    macOS   /   Apple Silicon + Intel"
                     ).foregroundStyle(Color.muted)
                 }
@@ -845,6 +845,7 @@ extension SettingsPage {
             Hairline()
             HStack {
                 Button(L("使用手册", "User guide")) { desk.show(GuideBook()) }.buttonStyle(IceButton())
+                Button(L("项目许可", "Project license")) { resource("XTermPro-LICENSE", "txt") }.buttonStyle(IceButton())
                 Button(L("SwiftTerm 许可", "SwiftTerm license")) { resource("SwiftTerm-LICENSE", "txt") }.buttonStyle(
                     IceButton())
             }

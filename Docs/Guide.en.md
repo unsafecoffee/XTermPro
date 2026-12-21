@@ -4,6 +4,8 @@
 
 XTerm Pro runs on macOS 14 or later. The initial language is Simplified Chinese. In `⌘,` open 通用 (General), select English and choose your theme. The sidebar manages sessions. The top bar switches between terminals, files, monitoring, logs and settings.
 
+In **Settings → About**, choose **Project license** to read MITNC-1.0 or **SwiftTerm license** to read the terminal component’s MIT license. Both are available offline.
+
 ### Try the local shell
 
 Press `⌘T` for a local zsh login shell. Run `echo hello`. This terminal runs on your Mac. Use `⌘=`, `⌘-` and `⌘0` to change or reset the font size.

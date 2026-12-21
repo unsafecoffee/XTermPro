@@ -5,7 +5,7 @@
   <a href="https://github.com/unsafecoffee/XTermPro/releases/latest"><strong>Download for Mac</strong></a> ·
   <a href="Docs/Guide.en.md">User guide</a> ·
   <a href="README.md">简体中文</a> ·
-  <a href="LICENSE">MIT</a>
+  <a href="LICENSE">MITNC-1.0</a>
 </p>
 
 <picture>
@@ -24,7 +24,7 @@ XTerm Pro requires **macOS 14 or later**. Both downloads support Apple Silicon a
 3. Mount the DMG or extract the ZIP. Drag **XTerm Pro** to Applications.
 4. The app starts in Simplified Chinese. Press `⌘,`, open **通用** (General), and select **English**. Press `⌘T` to try a local shell or `⌘N` to save an SSH session. Verify the host fingerprint over a trusted channel before connecting.
 
-> **Signing**  v1.0.0 uses an ad hoc signature. It has no Apple Developer ID signature or notarization. macOS may block a downloaded copy. You can build locally using the instructions below without disabling system protections.
+> **Signing**  v1.0.1 uses an ad hoc signature. It has no Apple Developer ID signature or notarization. macOS may block a downloaded copy. You can build locally using the instructions below without disabling system protections.
 
 ## Everyday workflows
 
@@ -59,4 +59,8 @@ The script builds both architectures, bundles the credential helper, icon, guide
 
 [User guide](Docs/Guide.en.md) · [Security](SECURITY.md) · [Report a bug](https://github.com/unsafecoffee/XTermPro/issues/new/choose) · [Test report in Chinese](Docs/验收报告.md)
 
-XTerm Pro is available under the [MIT License](LICENSE). SwiftTerm retains its own [license notice](Vendor/SwiftTerm-LICENSE.txt). See [Third-party notices](THIRD_PARTY_NOTICES.md).
+Starting with v1.0.1, XTerm Pro's original code and documentation use the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). This source-available license excludes specific parties and therefore falls outside [section 5 of the Open Source Definition](https://opensource.org/osd).
+
+Section 2 excludes Anthropic and its affiliates, people acting on their behalf, and systems such as Claude and Claude Code when operating for their benefit. Independent users may choose their own tools for their own non-Anthropic purposes. Redistributed copies and derivative works must retain the section 2 restrictions.
+
+The original MIT license for [v1.0.0](https://github.com/unsafecoffee/XTermPro/blob/v1.0.0/LICENSE) remains unchanged. SwiftTerm retains its [upstream MIT license](Vendor/SwiftTerm-LICENSE.txt). See [Third-party notices](THIRD_PARTY_NOTICES.md).

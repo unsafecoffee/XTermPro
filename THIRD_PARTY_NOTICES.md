@@ -10,4 +10,6 @@ Local changes cover keyword highlighting, pasting reviewed text, working directo
 
 The app uses the OpenSSH tools and libcurl provided by macOS. The integration suite uses separate Python packages and lrzsz in a local test environment. The release packages do not redistribute those tools or the Python environment.
 
-XTerm Pro's own license is in `LICENSE` in the repository and `Contents/Resources/XTermPro-LICENSE.txt` in the app.
+## XTerm Pro
+
+The original XTerm Pro code and documentation use MITNC-1.0 (`LicenseRef-MITNC-1.0`). See [LICENSE](LICENSE) in the repository or `Contents/Resources/XTermPro-LICENSE.txt` in the app. The [license template](https://github.com/the-shop/mitnc/blob/c60939f0d38bcd3368c16680de33d2cf96adb87a/LICENSE) comes from the-shop/mitnc. The upstream SwiftTerm terms above are unchanged.

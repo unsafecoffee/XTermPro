@@ -6,8 +6,8 @@
 <key>CFBundleIdentifier</key><string>local.xtermpro.desktop</string>
 <key>CFBundleExecutable</key><string>XTermPro</string>
 <key>CFBundleIconFile</key><string>XTermPro.icns</string>
-<key>CFBundleVersion</key><string>100</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>101</string>
+<key>CFBundleShortVersionString</key><string>1.0.1</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>en</string></array>
@@ -16,5 +16,5 @@
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSLocalNetworkUsageDescription</key><string>连接你选择的局域网服务器并传输文件。</string>
-<key>NSHumanReadableCopyright</key><string>XTerm Pro · Includes SwiftTerm (MIT)</string>
+<key>NSHumanReadableCopyright</key><string>© 2026 unsafecoffee · XTerm Pro (MITNC-1.0) · SwiftTerm (MIT)</string>
 </dict></plist>

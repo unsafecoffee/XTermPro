@@ -9,7 +9,7 @@
 - 先核实服务器指纹。普通 FTP 使用明文，请优先选用 SFTP 或验证证书的 FTPS。
 - 默认自动解密依赖本地解密材料。共用设备建议设置主密码。会话、历史、导出的配置和远程编辑临时文件也可能包含敏感内容。
 - 日志默认记录 30 天，录制与新日志加密分开控制。敏感操作前可暂停记录，关闭批量同步输入，核对连接目标。
-- 发布包提供 SHA-256 清单。v1.0.0 使用本机临时签名，未使用 Developer ID 签名或 Apple 公证。有疑问时请检查源码并在本机构建。
+- 发布包提供 SHA-256 清单。v1.0.1 使用本机临时签名，未使用 Developer ID 签名或 Apple 公证。有疑问时请检查源码并在本机构建。
 
 ## Reporting in English
 
@@ -17,4 +17,4 @@ Use **Report a vulnerability** on the [Security page](https://github.com/unsafec
 
 Include the version, macOS release, impact and a minimal example with synthetic data. Never upload real credentials, private keys, tokens, full logs, backups, local databases or the `.device` file. Revoke or rotate any credentials exposed by mistake.
 
-Check the [user guide](Docs/Guide.en.md) for the behavior of automatic decryption, logging, synchronized input and file transfers. Verify download checksums against the matching release. The first public build is ad hoc signed and has no Developer ID signature or Apple notarization.
+Check the [user guide](Docs/Guide.en.md) for the behavior of automatic decryption, logging, synchronized input and file transfers. Verify download checksums against the matching release. Version 1.0.1 is ad hoc signed and has no Developer ID signature or Apple notarization.

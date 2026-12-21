@@ -24,6 +24,7 @@ test -f "dist/$zipname"
 verify_app() {
     local bundle="$1"
     plutil -lint "$bundle/Contents/Info.plist"
+    cmp Scripts/Info.plist "$bundle/Contents/Info.plist"
     codesign --verify --deep --strict --all-architectures "$bundle"
     for bin in XTermPro XTPPrompt; do
         local exe="$bundle/Contents/MacOS/$bin"

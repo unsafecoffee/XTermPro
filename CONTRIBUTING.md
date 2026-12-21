@@ -2,6 +2,8 @@
 
 欢迎用中文或英文提交反馈、文档改进和代码。报告问题时请说明应用版本、macOS 版本、芯片、复现步骤、预期与实际结果。如果涉及安全或隐私，请先阅读[安全说明](SECURITY.md)。
 
+请先阅读[项目许可 MITNC-1.0](LICENSE) 和[第三方声明](THIRD_PARTY_NOTICES.md)。提交改动前，请确认你有权按适用条款分享代码和文档。
+
 ## 修改前
 
 1. 在 macOS 14 或更高版本安装带 Swift 6 和 macOS SDK 的 Xcode 或 Command Line Tools。
@@ -24,6 +26,6 @@ XTP_LARGE_LIBRARY=1 Scripts/lab window
 
 ## Pull requests
 
-Small, focused changes are welcome in English or Chinese. Describe what changed, why, and how you tested it. Use synthetic hosts such as `192.0.2.11` in examples. Remove identifying details from screenshots and logs, and read [Security](SECURITY.md) before reporting a sensitive issue.
+Read the [MITNC-1.0 license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md) before contributing. Check that you have the right to share the changes under the applicable terms. Small, focused changes are welcome in English or Chinese. Describe what changed, why, and how you tested it. Use synthetic hosts such as `192.0.2.11` in examples. Remove identifying details from screenshots and logs, and read [Security](SECURITY.md) before reporting a sensitive issue.
 
 Use Swift 6 with the macOS SDK. Run `Scripts/verify test` for the offline suite. The optional commands above prepare loopback integration tests, exercise both build configurations and start a disposable test window. Run `./build.command` for a universal app or `Scripts/distribute` (requires Python 3) for the full set of release artifacts. Keep changes to vendored code isolated and retain upstream license notices.
