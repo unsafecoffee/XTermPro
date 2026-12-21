@@ -74,6 +74,28 @@ extension Snippet {
     }
 }
 enum CommandCheck {
+    private static let sensitivePattern = try! NSRegularExpression(
+        pattern:
+            #"(?i)(^|[\s_-])(passwd|apikey|api_key|private.key|access.key|bearer|otp)([^a-z]|$)|(^|[\s_-])pwd\s*[:=]|--pwd\b|://[^ /]+:[^ /]+@"#
+    )
+    private static let promptPattern = try! NSRegularExpression(
+        pattern:
+            #"(password|passphrase|passcode|verification code|one[- ]time|authenticator|pin code|验证码|口令|密码|动态码|are you sure you want to continue connecting|sudo.*:|otp:)"#
+    )
+
+    /// Compile the user's word list once for each set of logging preferences.
+    struct Redaction {
+        private let words: [String]
+        init(_ prefs: Preferences) { words = prefs["redact"].parts.map { $0.lowercased() } }
+        func matches(_ value: String, includingPrompts: Bool = true) -> Bool {
+            let text = value.lowercased()
+            if words.contains(where: { text.contains($0) }) { return true }
+            let range = NSRange(location: 0, length: text.utf16.count)
+            return sensitivePattern.firstMatch(in: text, range: range) != nil
+                || (includingPrompts && promptPattern.firstMatch(in: text, range: range) != nil)
+        }
+    }
+
     static func hit(_ input: String, prefs: Preferences) -> String? {
         let cleaned = input.lowercased().replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         return prefs["risks"].parts.first { word in
@@ -82,16 +104,11 @@ enum CommandCheck {
         }
     }
     static func sensitive(_ value: String, _ prefs: Preferences) -> Bool {
-        let text = value.lowercased()
-        return prefs["redact"].parts.contains { text.contains($0.lowercased()) }
-            || text.matches(
-                #"(?i)(^|[\s_-])(passwd|apikey|api_key|private.key|access.key|bearer|otp)([^a-z]|$)|(^|[\s_-])pwd\s*[:=]|--pwd\b|://[^ /]+:[^ /]+@"#
-            )
+        Redaction(prefs).matches(value, includingPrompts: false)
     }
     static func prompt(_ value: String) -> Bool {
-        value.lowercased().matches(
-            #"(password|passphrase|passcode|verification code|one[- ]time|authenticator|pin code|验证码|口令|密码|动态码|are you sure you want to continue connecting|sudo.*:|otp:)"#
-        )
+        let text = value.lowercased()
+        return promptPattern.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)) != nil
     }
     static func validText(_ value: String) -> Bool {
         value.unicodeScalars.allSatisfy {

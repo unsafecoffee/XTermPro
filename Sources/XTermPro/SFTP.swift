@@ -164,7 +164,7 @@ final class SFTP: RemoteFS {
         var data = Data()
         while data.count < count {
             try waitForIO(reader.fileDescriptor, POLLIN)
-            let part = try reader.read(upToCount: min(65536, count - data.count)) ?? Data()
+            let part = try reader.readTransferChunk(upToCount: min(65536, count - data.count)) ?? Data()
             guard !part.isEmpty else { throw SFTPError.closed }
             data.append(part)
         }
@@ -327,7 +327,7 @@ final class SFTP: RemoteFS {
             while !eof || !queue.isEmpty {
                 try control.wait()
                 while queue.count < maxPending && !eof {
-                    guard let bytes = try file.read(upToCount: chunk), !bytes.isEmpty else {
+                    guard let bytes = try file.readTransferChunk(upToCount: chunk), !bytes.isEmpty else {
                         eof = true
                         break
                     }

@@ -36,10 +36,13 @@ enum Files {
         try handle.synchronize()
         guard rename(tmp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
-    static func encoded<T: Encodable>(_ data: T) throws -> Data {
+    static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(data)
+        return encoder
+    }
+    static func encoded<T: Encodable>(_ data: T) throws -> Data {
+        try makeEncoder().encode(data)
     }
     static func directorySize(_ url: URL) -> Int64 {
         guard
@@ -171,6 +174,7 @@ struct LoginPasswordTarget {
 
 final class Catalog: ObservableObject {
     @Published private(set) var data = Library()
+    private(set) lazy var hostIndex = HostIndex(data)
     @Published private(set) var isLocked = false
     @Published var issue: String?
     private(set) var needsUnlock = false
@@ -350,6 +354,10 @@ final class Catalog: ObservableObject {
         }
         secrets = values
         Language.english = next.preferences["language"] == "en"
+        if previous.hosts != next.hosts || previous.folders != next.folders || previous.credentials != next.credentials
+        {
+            hostIndex = HostIndex(next)
+        }
         data = next
         onLibraryUpdate?(previous, next)
     }

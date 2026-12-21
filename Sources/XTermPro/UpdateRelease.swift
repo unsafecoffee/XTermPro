@@ -4,7 +4,7 @@ import Foundation
 struct UpdateVersion: Comparable, CustomStringConvertible {
     private let parts: [Int]
     var description: String { parts.map(String.init).joined(separator: ".") }
-    static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.7"
+    static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.8"
 
     init?(_ value: String) {
         let fields = value.split(separator: ".", omittingEmptySubsequences: false)
@@ -44,7 +44,11 @@ enum ReleaseLookup {
             let name, state: String
             let size: UInt64
         }
-        let tag_name: String
+        private enum CodingKeys: String, CodingKey {
+            case tagName = "tag_name"
+            case draft, prerelease, assets
+        }
+        let tagName: String
         let draft, prerelease: Bool
         let assets: [Asset]
     }
@@ -59,8 +63,8 @@ enum ReleaseLookup {
 
     static func decode(_ data: Data, current: String = UpdateVersion.current) throws -> UpdateAvailability {
         guard let payload = try? JSONDecoder().decode(Payload.self, from: data),
-            !payload.draft, !payload.prerelease, payload.tag_name.first == "v",
-            let remote = UpdateVersion(String(payload.tag_name.dropFirst())), let local = UpdateVersion(current)
+            !payload.draft, !payload.prerelease, payload.tagName.first == "v",
+            let remote = UpdateVersion(String(payload.tagName.dropFirst())), let local = UpdateVersion(current)
         else { throw Failure(L("无法识别正式版信息，请稍后重试。", "Invalid release information. Try again later.")) }
         if remote < local { return .ahead(remote) }
         if remote == local { return .current }

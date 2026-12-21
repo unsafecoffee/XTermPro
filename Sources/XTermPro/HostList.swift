@@ -20,21 +20,86 @@ struct TreeEntry: Identifiable {
     var indent = 0
     var count = 0
 }
-extension Library {
-    func tree(_ shelf: Shelf, filter: String, folded: Set<UUID>) -> [TreeEntry] {
-        let terms = filter.split(whereSeparator: \.isWhitespace).map(String.init)
-        let lookup = Dictionary(uniqueKeysWithValues: hosts.map { ($0.id, $0) })
-        let candidates = shelf == .recent ? recents.compactMap { lookup[$0] } : hosts
-        let filtered = candidates.filter { h in
-            if shelf == .favorites && !h.favorite { return false }
-            if terms.isEmpty { return true }
-            let search =
-                h.searchIndex + " " + folderPath(h.folder) + " " + (credentials[id: h.credential]?.login.user ?? "")
-            return terms.allSatisfy { search.containsText($0) }
+
+struct HostListing {
+    let entries: [TreeEntry]
+    let order: [UUID]
+    let ids: Set<UUID>
+    init(_ entries: [TreeEntry]) {
+        self.entries = entries
+        order = entries.compactMap { $0.host?.id }
+        ids = Set(order)
+    }
+}
+
+/// Shared by windows, rebuilt only when data displayed in the sidebar changes.
+/// This holds public session metadata only, never passwords.
+final class HostIndex {
+    private let hosts: [Host]
+    private let folders: [Folder]
+    private let credentials: [Credential]
+    let favoriteCount: Int
+    private lazy var byID = Dictionary(uniqueKeysWithValues: hosts.map { ($0.id, $0) })
+    private lazy var paths: [UUID: String] = {
+        let parents = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+        var result = [UUID: String]()
+        func path(_ id: UUID) -> String {
+            if let saved = result[id] { return saved }
+            guard let item = parents[id] else { return "" }
+            let prefix = item.parent.map(path) ?? ""
+            let value = prefix.isEmpty ? item.name : prefix + " / " + item.name
+            result[id] = value
+            return value
         }
-        if shelf != .all || !terms.isEmpty { return filtered.map { TreeEntry(id: $0.id, host: $0) } }
+        for folder in folders { _ = path(folder.id) }
+        return result
+    }()
+    private lazy var logins = Dictionary(uniqueKeysWithValues: credentials.map { ($0.id, $0.login) })
+    private lazy var searchText: [UUID: String] = {
+        Dictionary(
+            uniqueKeysWithValues: hosts.map { host in
+                let group = host.folder.flatMap { paths[$0] } ?? ""
+                let user = host.credential.flatMap { logins[$0]?.user } ?? ""
+                return (host.id, host.searchIndex + " " + group + " " + user)
+            })
+    }()
+
+    init(_ library: Library) {
+        hosts = library.hosts
+        folders = library.folders
+        credentials = library.credentials
+        favoriteCount = hosts.lazy.filter(\.favorite).count
+    }
+
+    func incomplete(_ host: Host) -> Bool {
+        guard let id = host.credential else { return host.login.missingKey }
+        return logins[id]?.missingKey != false
+    }
+
+    func subtitle(_ host: Host) -> String {
+        // Catalog validates saved hosts and credentials. Resolving an address
+        // for display need not revalidate the connection on every redraw.
+        var display = host
+        if let id = host.credential, let login = logins[id], !login.missingKey { display.login = login }
+        guard let folder = host.folder, let path = paths[folder], !path.isEmpty else { return display.address }
+        return display.address + "  ·  " + path
+    }
+
+    func entries(_ shelf: Shelf, filter: String, folded: Set<UUID>, recent: [UUID]) -> [TreeEntry] {
+        let terms = filter.split(whereSeparator: \.isWhitespace).map(String.init)
+        if shelf != .all || !terms.isEmpty {
+            let candidates = shelf == .recent ? recent.compactMap { byID[$0] } : hosts
+            return candidates.compactMap { h in
+                if shelf == .favorites && !h.favorite { return nil }
+                if !terms.isEmpty {
+                    let search = searchText[h.id] ?? ""
+                    guard terms.allSatisfy({ search.containsText($0) }) else { return nil }
+                }
+                return TreeEntry(id: h.id, host: h)
+            }
+        }
         let foldersByParent = Dictionary(grouping: folders, by: \.parent)
-        let sessions = Dictionary(grouping: filtered, by: \.folder)
+        let sessions = Dictionary(grouping: hosts, by: \.folder)
         var nodes = [TreeEntry]()
         var counts = [UUID: Int]()
         func count(_ id: UUID) -> Int {
@@ -52,6 +117,34 @@ extension Library {
         }
         visit(nil, 0)
         return nodes
+    }
+}
+
+/// Keep just the currently displayed result per window. Connection status and
+/// the selection are deliberately read live, independently of search results.
+final class HostSearch: ObservableObject {
+    @Published var query = ""
+    private weak var index: HostIndex?
+    private var last: (shelf: Shelf, query: String, folded: Set<UUID>, recent: [UUID], result: HostListing)?
+
+    func listing(_ store: Catalog, shelf: Shelf, folded: Set<UUID>) -> HostListing {
+        let current = store.hostIndex
+        let recent = shelf == .recent ? store.data.recents : []
+        if index === current, let last, last.shelf == shelf, last.query == query, last.folded == folded,
+            last.recent == recent
+        {
+            return last.result
+        }
+        let result = HostListing(current.entries(shelf, filter: query, folded: folded, recent: recent))
+        index = current
+        last = (shelf, query, folded, recent, result)
+        return result
+    }
+}
+
+extension Library {
+    func tree(_ shelf: Shelf, filter: String, folded: Set<UUID>) -> [TreeEntry] {
+        HostIndex(self).entries(shelf, filter: filter, folded: folded, recent: recents)
     }
     mutating func relocate(_ ids: Set<UUID>, to folder: UUID?) throws {
         guard folder == nil || folders[id: folder] != nil else {
@@ -134,25 +227,29 @@ extension Desk {
 struct Sidebar: View {
     @ObservedObject var desk: Desk
     @ObservedObject var store: Catalog
+    @ObservedObject private var search: HostSearch
     @Local var shelf = Shelf.all
     @FocusState private var focus: Bool
+    init(desk: Desk, store: Catalog) {
+        self.desk = desk
+        self.store = store
+        search = desk.hostSearch
+    }
+    private var listing: HostListing { search.listing(store, shelf: shelf, folded: desk.folded) }
     var body: some View {
         VStack(spacing: 0) {
             if desk.sideMode == .commands {
                 CommandSide(desk: desk, store: store)
             } else {
-                SearchBar(L("搜索名称、IP 或标签", "Name, IP or tag"), text: $desk.query) {
-                    if let h = store.data.tree(shelf, filter: desk.query, folded: desk.folded).compactMap(\.host).first
-                    {
-                        desk.open(h)
-                    }
+                SearchBar(L("搜索名称、IP 或标签", "Name, IP or tag"), text: $search.query) {
+                    if let h = listing.entries.lazy.compactMap(\.host).first { desk.open(h) }
                 }.focused($focus).padding(12)
                 VStack(spacing: 2) {
                     shortcut("terminal", L("本地终端", "Local terminal"), store.prefs.combo("local").display) {
                         desk.open()
                     }
                     shortcut(
-                        "star", Shelf.favorites.title, "\(store.data.hosts.filter(\.favorite).count)",
+                        "star", Shelf.favorites.title, "\(store.hostIndex.favoriteCount)",
                         shelf == .favorites
                     ) { toggle(.favorites) }
                     shortcut("clock.arrow.circlepath", Shelf.recent.title, "", shelf == .recent) { toggle(.recent) }
@@ -170,12 +267,14 @@ struct Sidebar: View {
             desk.sideSelection = []
             focus = true
         }
-        .onChange(of: desk.query) { _, _ in desk.sideSelection = [] }
+        .onChange(of: search.query) { _, _ in
+            if !desk.sideSelection.isEmpty { desk.sideSelection = [] }
+        }
     }
     func toggle(_ value: Shelf) {
         shelf = shelf == value ? .all : value
         desk.sideSelection = []
-        desk.query = ""
+        search.query = ""
     }
     func shortcut(
         _ icon: String, _ label: String, _ tail: String, _ selected: Bool = false, action: @escaping () -> Void
@@ -208,42 +307,46 @@ struct Sidebar: View {
             .modifier(HostDrop(desk: desk, folder: nil))
     }
     var tree: some View {
-        let entries = store.data.tree(shelf, filter: desk.query, folded: desk.folded)
-        let order = entries.compactMap { $0.host?.id }
+        let result = listing
+        let index = store.hostIndex
+        let entries = result.entries
+        let order = result.order
+        let searching = !search.query.clean.isEmpty
+        let active = desk.active?.host?.id
         let online = Dictionary(grouping: desk.studio.allSessions, by: { $0.host?.id })
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 1) {
-                if !desk.query.clean.isEmpty && !order.isEmpty {
+                if searching && !order.isEmpty {
                     HStack {
                         Text(L("匹配 \(order.count) 台", "\(order.count) matches")).monospacedDigit()
                         Spacer()
-                        Button(desk.sideSelection == Set(order) ? L("取消全选", "Clear") : L("全选结果", "Select all")) {
-                            desk.sideSelection = desk.sideSelection == Set(order) ? [] : Set(order)
+                        Button(desk.sideSelection == result.ids ? L("取消全选", "Clear") : L("全选结果", "Select all")) {
+                            desk.sideSelection = desk.sideSelection == result.ids ? [] : result.ids
                             desk.anchor = order.first
                         }.buttonStyle(.plain).foregroundStyle(Color.ice)
                     }.font(.caption).foregroundStyle(Color.muted).padding(.horizontal, 9).frame(height: 26)
                 }
                 if entries.isEmpty {
                     Text(
-                        !desk.query.isEmpty
+                        !search.query.isEmpty
                             ? L("没有匹配的会话", "No matching sessions")
                             : shelf == .all ? L("还没有保存的会话", "No saved sessions") : L("这里暂时为空", "Nothing here yet")
                     )
                     .foregroundStyle(Color.muted).font(.system(size: 12)).padding(.horizontal, 8).padding(.top, 4)
                 }
                 ForEach(entries) { entry in
-                    if let f = entry.folder {
-                        FolderRow(desk: desk, item: f, count: entry.count, depth: entry.indent)
-                    } else if let h = entry.host {
-                        let group = online[h.id] ?? []
-                        let state = group.first(where: { $0.live })?.state ?? group.first?.state ?? .idle
-                        HostRow(desk: desk, item: h, state: state, depth: entry.indent, order: order)
-                    }
+                    let group = online[entry.id] ?? []
+                    let state = group.first(where: { $0.live })?.state ?? group.first?.state ?? .idle
+                    SidebarEntry(
+                        desk: desk, index: index, entry: entry, order: order, state: state,
+                        folded: desk.folded.contains(entry.id), searching: searching,
+                        selected: desk.sideSelection.contains(entry.id), active: active == entry.id,
+                        noSelection: desk.sideSelection.isEmpty)
                 }
                 Color.clear.frame(height: 40).contentShape(Rectangle()).modifier(HostDrop(desk: desk, folder: nil))
                     .onTapGesture { desk.sideSelection = [] }
             }.padding(.horizontal, 9)
-        }.frame(maxHeight: .infinity)
+        }.id(Language.english).frame(maxHeight: .infinity)
             .contextMenu {
                 Button(L("新建会话…", "New session…")) { desk.editHost() }
                 Button(L("新建分组…", "New group…")) { desk.editFolder() }
@@ -316,14 +419,36 @@ struct HostDrop: ViewModifier {
         ) { items in InternalDrag.read(items) { desk.moveHosts($0, folder) } }
     }
 }
+/// One stable child per entry lets LazyVStack defer off-screen rows. Pass
+/// display state explicitly instead of subscribing every row to the desk.
+private struct SidebarEntry: View {
+    let desk: Desk
+    let index: HostIndex
+    let entry: TreeEntry
+    let order: [UUID]
+    let state: SessionState
+    let folded, searching, selected, active, noSelection: Bool
+
+    var body: some View {
+        if let f = entry.folder {
+            FolderRow(desk: desk, item: f, count: entry.count, depth: entry.indent, folded: folded)
+        } else if let h = entry.host {
+            HostRow(
+                desk: desk, item: h, state: state, depth: entry.indent, order: order, selected: selected,
+                active: active, searching: searching, highlight: selected || (active && noSelection),
+                subtitle: index.subtitle(h), incomplete: index.incomplete(h))
+        }
+    }
+}
 struct FolderRow: View {
-    @ObservedObject var desk: Desk
+    let desk: Desk
     var item: Folder
     var count: Int
     var depth: Int
+    let folded: Bool
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: desk.folded.contains(item.id) ? "chevron.right" : "chevron.down").font(
+            Image(systemName: folded ? "chevron.right" : "chevron.down").font(
                 .system(size: 9, weight: .bold)
             ).frame(width: 11).foregroundStyle(Color.muted)
             Text(item.name).lineLimit(1).fontWeight(.medium)
@@ -348,20 +473,15 @@ struct FolderRow: View {
     }
 }
 struct HostRow: View {
-    @ObservedObject var desk: Desk
+    let desk: Desk
     let item: Host
     let state: SessionState
     let depth: Int
     let order: [UUID]
+    let selected, active, searching, highlight: Bool
+    let subtitle: String
+    let incomplete: Bool
     @Local var hover = false
-    var selected: Bool { desk.sideSelection.contains(item.id) }
-    var active: Bool { desk.active?.host?.id == item.id }
-    var searching: Bool { !desk.query.clean.isEmpty }
-    var subtitle: String {
-        let address = (try? desk.library.resolved(item))?.address ?? item.address
-        let group = desk.library.folderPath(item.folder)
-        return [address, group].filter { !$0.isEmpty }.joined(separator: "  ·  ")
-    }
     var targets: [Host] { selected ? desk.pickedHosts : [item] }
     var body: some View {
         HStack(spacing: 10) {
@@ -379,7 +499,7 @@ struct HostRow: View {
                 }
             }
             Spacer(minLength: 1)
-            if desk.library.incomplete(item) {
+            if incomplete {
                 Image(systemName: "key.slash").font(.system(size: 11)).foregroundStyle(Color.hot).help(
                     L("待补充凭据或私钥", "Missing identity or private key"))
             }
@@ -390,7 +510,7 @@ struct HostRow: View {
         }
         .padding(.leading, 14 + CGFloat(min(5, depth) * 14)).padding(.trailing, 10).frame(height: searching ? 46 : 31)
         .background(
-            selected || (active && desk.sideSelection.isEmpty) ? Color.selected : hover ? .chip : .clear,
+            highlight ? Color.selected : hover ? .chip : .clear,
             in: RoundedRectangle(cornerRadius: 6)
         )
         .overlay(alignment: .leading) { if active { Capsule().fill(Color.ice).frame(width: 2, height: 16) } }

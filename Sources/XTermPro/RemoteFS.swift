@@ -165,11 +165,19 @@ final class TransferControl {
         }
     }
 }
+extension FileHandle {
+    /// A transfer can run as one long operation. Drain Foundation's temporary
+    /// read buffers per chunk while the returned Data lives as long as needed.
+    func readTransferChunk(upToCount count: Int) throws -> Data? {
+        try autoreleasepool { try read(upToCount: count) }
+    }
+}
+
 func hashFile(_ url: URL, control: TransferControl? = nil) throws -> String {
     let handle = try TransferFile.source(url)
     defer { try? handle.close() }
     var hash = SHA256()
-    while let data = try handle.read(upToCount: 512 * 1024), !data.isEmpty {
+    while let data = try handle.readTransferChunk(upToCount: 512 * 1024), !data.isEmpty {
         try control?.wait()
         hash.update(data: data)
     }

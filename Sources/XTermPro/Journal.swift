@@ -80,10 +80,11 @@ enum Sanitize {
     }
 }
 enum LogCodec {
-    static func pack<T: Encodable>(_ value: T, key: Data?) throws -> Data {
-        let bytes = try Files.encoded(value)
-        if let key { return try Cipher.seal(bytes, key: key, context: "xtp.log.1").base64EncodedData() + Data([10]) }
-        return bytes + Data([10])
+    static func pack<T: Encodable>(_ value: T, key: Data?, encoder: JSONEncoder = Files.makeEncoder()) throws -> Data {
+        var bytes = try encoder.encode(value)
+        if let key { bytes = try Cipher.seal(bytes, key: key, context: "xtp.log.1").base64EncodedData() }
+        bytes.append(10)
+        return bytes
     }
     static func unpack<T: Decodable>(_ type: T.Type, _ data: Data, key: Data?) throws -> T {
         if let key {
@@ -149,8 +150,16 @@ final class LogStream {
     private var handle: FileHandle?
     private var mirror: FileHandle?
     private var prefs: Preferences
+    private var redaction: CommandCheck.Redaction
     private var key: Data?
     private var length = 0
+    // These buffers are confined to journal.queue. Flush at the end of each
+    // write operation, even for a single line, so readers need no extra timer.
+    private let encoder = Files.makeEncoder()
+    private var events = Data()
+    private var plainText = Data()
+    private var lastSecond: TimeInterval?
+    private var timePrefix = ""
     private let pending = Guarded(0)
     private let formatter: DateFormatter = {
         let f = DateFormatter()
@@ -165,6 +174,7 @@ final class LogStream {
         self.host = host
         self.createdFor = id
         self.prefs = journal.prefs.overriding(host?.options)
+        redaction = CommandCheck.Redaction(prefs)
         self.meta = LogMeta(hostID: host?.id, title: host?.title ?? "Local", address: host?.address ?? "localhost")
         key = journal.key
         if !prefs.enabled("log.identity") {
@@ -182,6 +192,7 @@ final class LogStream {
             {
                 finish()
                 prefs = next
+                redaction = CommandCheck.Redaction(next)
                 ended = false
                 length = 0
                 partial = ""
@@ -210,7 +221,9 @@ final class LogStream {
                     partial = ""
                     skipLine = true
                     if !ended && prefs.enabled("log") {
-                        line("errors", L("输出速度过快，部分日志已跳过", "Log queue overflow. Some output was skipped."))
+                        writeBatch {
+                            try line("errors", L("输出速度过快，部分日志已跳过", "Log queue overflow. Some output was skipped."))
+                        }
                     }
                 }
             }
@@ -220,23 +233,31 @@ final class LogStream {
         journal.queue.async { [self] in
             defer { pending.with { $0 -= weight } }
             guard !ended, prefs.enabled("log"), prefs.enabled("log." + kind) else { return }
-            if display {
-                let lines = text.components(separatedBy: "\n")
-                for (index, part) in lines.enumerated() {
-                    if partial.utf8.count + part.utf8.count > 131072 {
-                        skipLine = true
-                        partial = ""
-                    }
-                    if !skipLine { partial += part }
-                    if index != lines.count - 1 {
-                        if !skipLine { line(kind, partial) }
-                        partial = ""
-                        skipLine = false
-                    }
-                }
-            } else {
-                line(kind, text)
+            writeBatch {
+                if display { try output(kind, text) } else { try line(kind, text) }
             }
+        }
+    }
+    private func output(_ kind: String, _ text: String) throws {
+        // Split on LF bytes so a CRLF pair is not treated as a single Swift Character.
+        // Retain only an unfinished row, including any pending redaction keyword.
+        var bytes = text.utf8[...]
+        while let lf = bytes.firstIndex(of: 10) {
+            let part = bytes[..<lf]
+            if !skipLine, partial.utf8.count + part.count <= 131072 {
+                let suffix = String(decoding: part, as: UTF8.self)
+                try line(kind, partial.isEmpty ? suffix : partial + suffix)
+            }
+            partial = ""
+            skipLine = false
+            bytes = bytes[bytes.index(after: lf)...]
+        }
+        guard !skipLine, !bytes.isEmpty else { return }
+        if partial.utf8.count + bytes.count > 131072 {
+            skipLine = true
+            partial = ""
+        } else {
+            partial += String(decoding: bytes, as: UTF8.self)
         }
     }
     func pause() {
@@ -248,83 +269,106 @@ final class LogStream {
     func stop() {
         active = false
         journal.queue.async { [self] in
-            if !ended, !skipLine, !partial.isEmpty { line("output", partial) }
+            if !ended, !skipLine, !partial.isEmpty { writeBatch { try line("output", partial) } }
             finish()
         }
     }
-    private func line(_ kind: String, _ text: String) {
+    private func flush() throws {
+        if !events.isEmpty {
+            try handle?.write(contentsOf: events)
+            events.removeAll(keepingCapacity: true)
+        }
+        if !plainText.isEmpty {
+            try mirror?.write(contentsOf: plainText)
+            plainText.removeAll(keepingCapacity: true)
+        }
+    }
+    private func writeBatch(_ build: () throws -> Void) {
         do {
-            let raw = Sanitize.text(text)
-            let redrawn = kind == "output" ? OutputLine.render(text) : nil
-            let clean = redrawn ?? raw
-            let masked =
-                CommandCheck.sensitive(clean, prefs) || CommandCheck.prompt(clean)
-                || (redrawn != nil && (CommandCheck.sensitive(raw, prefs) || CommandCheck.prompt(raw)))
-            let content = masked ? "[•••]" : clean
-            let colored: String? =
-                !masked && redrawn == nil && text.contains("\u{1b}[") ? Sanitize.safeColors(text) : nil
-            let recording = (prefs.enabled("log.record") || prefs["log.format"] == "xtplay") && kind == "output"
-            let event = LogEvent(kind: kind, value: content, colorLine: colored, recorded: recording)
-            let logKey = prefs.enabled("log.encrypt") ? key : nil
-            if length > 8 * 1024 * 1024 {
-                finish()
-                ended = false
-                length = 0
-                file = nil
-                dest = nil
-            }
-            if handle == nil {
-                let base = journal.root
-                try Files.ensure(base)
-                let identity = prefs.enabled("log.identity") && logKey == nil ? host : nil
-                var pathInfo = meta
-                if logKey != nil {
-                    pathInfo.title = "Session"
-                    pathInfo.address = ""
-                }
-                let relative = LogCodec.fileName(prefs["log.directory"], pathInfo, identity)
-                let dir = relative.isEmpty ? base : try Files.inside(base, relative)
-                try Files.ensure(dir)
-                let unique = UUID()
-                let name =
-                    LogCodec.fileName(prefs["log.name"], pathInfo, identity).safeFilename + "_"
-                    + String(unique.uuidString.prefix(10))
-                meta.recordingID = unique
-                let format = prefs["log.format"]
-                let ext = ["txt", "log", "html", "json", "xtplay"].contains(format) ? format : "log"
-                let url = Files.available(
-                    dir.appendingPathComponent(name + "." + (logKey == nil ? "xtjournal" : "xtlog")))
-                let plain = url.deletingPathExtension().appendingPathExtension(ext)
-                guard logKey != nil || !Files.fm.fileExists(atPath: plain.path) else {
-                    throw Failure(L("日志文件名冲突", "Log name conflict"))
-                }
-                meta.mirrorExtension = logKey == nil ? ext : nil
-                try Files.write(LogCodec.pack(meta, key: logKey), to: url)
-                file = url
-                handle = try FileHandle(forWritingTo: url)
-                try handle?.seekToEnd()
-                journal.current.insert(url.standardizedFileURL.path)
-                if logKey == nil {
-                    dest = plain
-                    if ext == "log" || ext == "txt" {
-                        try Files.write(Data(), to: plain)
-                        mirror = try FileHandle(forWritingTo: plain)
-                    }
-                }
-            }
-            let data = try LogCodec.pack(event, key: logKey)
-            try handle?.write(contentsOf: data)
-            length += data.count
-            if mirror != nil {
-                let line =
-                    (prefs.enabled("log.time") ? "[" + formatter.string(from: event.when) + "] " : "")
-                    + (kind == "output" ? "" : "[" + kind + "] ") + event.value + "\n"
-                try mirror?.write(contentsOf: line.utf8Data)
-            }
+            try build()
+            try flush()
         } catch {
+            events = Data()
+            plainText = Data()
             finish()
             journal.report(error.localizedDescription)
         }
+    }
+    private func line(_ kind: String, _ text: String) throws {
+        let raw = Sanitize.text(text)
+        let redrawn = kind == "output" ? OutputLine.render(text) : nil
+        let clean = redrawn ?? raw
+        let masked = redaction.matches(clean) || (redrawn != nil && redaction.matches(raw))
+        let content = masked ? "[•••]" : clean
+        let colored: String? =
+            !masked && redrawn == nil && text.contains("\u{1b}[") ? Sanitize.safeColors(text) : nil
+        let recording = (prefs.enabled("log.record") || prefs["log.format"] == "xtplay") && kind == "output"
+        let event = LogEvent(kind: kind, value: content, colorLine: colored, recorded: recording)
+        let logKey = prefs.enabled("log.encrypt") ? key : nil
+        if length > 8 * 1024 * 1024 {
+            try flush()
+            finish()
+            ended = false
+            length = 0
+            file = nil
+            dest = nil
+        }
+        if handle == nil {
+            let base = journal.root
+            try Files.ensure(base)
+            let identity = prefs.enabled("log.identity") && logKey == nil ? host : nil
+            var pathInfo = meta
+            if logKey != nil {
+                pathInfo.title = "Session"
+                pathInfo.address = ""
+            }
+            let relative = LogCodec.fileName(prefs["log.directory"], pathInfo, identity)
+            let dir = relative.isEmpty ? base : try Files.inside(base, relative)
+            try Files.ensure(dir)
+            let unique = UUID()
+            let name =
+                LogCodec.fileName(prefs["log.name"], pathInfo, identity).safeFilename + "_"
+                + String(unique.uuidString.prefix(10))
+            meta.recordingID = unique
+            let format = prefs["log.format"]
+            let ext = ["txt", "log", "html", "json", "xtplay"].contains(format) ? format : "log"
+            let url = Files.available(
+                dir.appendingPathComponent(name + "." + (logKey == nil ? "xtjournal" : "xtlog")))
+            let plain = url.deletingPathExtension().appendingPathExtension(ext)
+            guard logKey != nil || !Files.fm.fileExists(atPath: plain.path) else {
+                throw Failure(L("日志文件名冲突", "Log name conflict"))
+            }
+            meta.mirrorExtension = logKey == nil ? ext : nil
+            try Files.write(LogCodec.pack(meta, key: logKey), to: url)
+            file = url
+            handle = try FileHandle(forWritingTo: url)
+            try handle?.seekToEnd()
+            journal.current.insert(url.standardizedFileURL.path)
+            if logKey == nil {
+                dest = plain
+                if ext == "log" || ext == "txt" {
+                    try Files.write(Data(), to: plain)
+                    mirror = try FileHandle(forWritingTo: plain)
+                }
+            }
+        }
+        let data = try LogCodec.pack(event, key: logKey, encoder: encoder)
+        events.append(data)
+        length += data.count
+        if mirror != nil {
+            if prefs.enabled("log.time") {
+                let second = floor(event.when.timeIntervalSinceReferenceDate)
+                if lastSecond != second {
+                    timePrefix = "[" + formatter.string(from: event.when) + "] "
+                    lastSecond = second
+                }
+                plainText.append(contentsOf: timePrefix.utf8)
+            }
+            if kind != "output" { plainText.append(contentsOf: ("[" + kind + "] ").utf8) }
+            plainText.append(contentsOf: event.value.utf8)
+            plainText.append(10)
+        }
+        if events.count + plainText.count >= 64 * 1024 { try flush() }
     }
     private func finish() {
         guard !ended else { return }
@@ -384,7 +428,7 @@ final class Journal: ObservableObject {
     func report(_ error: String) { DispatchQueue.main.async { [weak self] in self?.issue = error } }
     func remember(_ line: String, host: Host?) {
         guard !paused, !prefs.enabled("history.off"), !line.clean.isEmpty, line.utf8.count < 65536,
-            !CommandCheck.sensitive(line, prefs), !CommandCheck.prompt(line),
+            !CommandCheck.Redaction(prefs).matches(line),
             !(history.first?.command == line && history.first?.hostID == host?.id)
         else { return }
         history.insert(HistoryItem(hostID: host?.id, title: host?.title ?? "Local", command: line), at: 0)

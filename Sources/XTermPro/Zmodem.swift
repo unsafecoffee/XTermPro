@@ -342,7 +342,7 @@ final class ZBatch {
                 try link.write(ZFormat.header(.data, UInt32(count), binary: true))
                 repeat {
                     let want = min(1024, Int(item.size - count))
-                    let data = want == 0 ? Data() : try file.read(upToCount: want) ?? Data()
+                    let data = want == 0 ? Data() : try file.readTransferChunk(upToCount: want) ?? Data()
                     guard data.count == want else { throw ZFormat.size }
                     count += Int64(data.count)
                     try link.write(ZFormat.packet(data, count == item.size ? ZFormat.end : ZFormat.more))

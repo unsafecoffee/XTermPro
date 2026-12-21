@@ -41,7 +41,8 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
     @Published var modal: Modal?
     @Published var toast: String?
     @Published var dropHint: String?
-    @Published var query = ""
+    // Typing in the host search field must not invalidate every terminal pane.
+    let hostSearch = HostSearch()
     @Published var quick = ""
     @Published var sideSelection = Set<UUID>()
     var anchor: UUID?
