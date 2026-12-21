@@ -24,13 +24,14 @@ XTerm Pro requires **macOS 14 or later**. Both downloads support Apple Silicon a
 3. Mount the DMG or extract the ZIP. Drag **XTerm Pro** to Applications.
 4. The app starts in Simplified Chinese. Press `⌘,`, open **通用** (General), and select **English**. Press `⌘T` to try a local shell or `⌘N` to save an SSH session. Verify the host fingerprint over a trusted channel before connecting.
 
-> **Signing**  v1.0.1 uses an ad hoc signature. It has no Apple Developer ID signature or notarization. macOS may block a downloaded copy. You can build locally using the instructions below without disabling system protections.
+> **Signing**  v1.0.2 uses an ad hoc signature. It has no Apple Developer ID signature or notarization. macOS may block a downloaded copy. You can build locally using the instructions below without disabling system protections.
 
 ## Everyday workflows
 
 | Task | How it works |
 | --- | --- |
 | Manage a server library | Use folders, tags, favorites and shared credentials. Search with `⇧⌘F` or press `⌘L` for a temporary connection to `user@host:22`. |
+| Reconnect with a saved password | For saved SSH and SFTP sessions with an individual login, the standard password prompt preselects **Remember password**. After a successful login, the app encrypts the password on this Mac. Change the default under **Settings → Connections**. |
 | Compare hosts | Open tabs and windows, split panes with `⌘D` and save the layout as a workspace. |
 | Send commands | Open the composer with `⌘E` and check the selected hosts. Choose **Run as jobs** for per-host output, exit codes and elapsed time. Each job starts in the login user's default directory. |
 | Transfer files | Drop files onto an SSH terminal. If the shell reports its directory using OSC 7, the upload dialog suggests that path. Otherwise select the destination manually. Press `⌘U` for file management and remote editing. |

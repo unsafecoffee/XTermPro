@@ -148,6 +148,26 @@ struct Identity {
     let password: String?
     var authID: UUID { host.credential ?? host.id }
 }
+
+/// The resolved login at the start of this connection, without any secret.
+struct LoginPasswordTarget {
+    let host: Host
+    let savedSession: Bool
+
+    init?(_ identity: Identity, in library: Library) {
+        guard identity.password == nil, identity.host.transport.usesSSH,
+            [.automatic, .password].contains(identity.host.login.method)
+        else { return nil }
+        host = identity.host
+        savedSession = library.hosts[id: host.id] != nil
+    }
+
+    func checkedByDefault(_ prefs: Preferences) -> Bool {
+        // Adding a session or changing credentials for other hosts needs an explicit choice.
+        savedSession && host.credential == nil && prefs.enabled("rememberPassword")
+    }
+}
+
 final class Catalog: ObservableObject {
     @Published private(set) var data = Library()
     @Published private(set) var isLocked = false
@@ -296,6 +316,32 @@ final class Catalog: ObservableObject {
         guard !isLocked else { throw Failure(L("请解锁", "Unlock first")) }
         let h = try data.resolved(host)
         return Identity(host: h, password: h.login.remember ? secrets[h.credential ?? h.id] : nil)
+    }
+    func saveLoginPassword(_ password: String, for target: LoginPasswordTarget) -> Bool {
+        change { library, values in
+            let original = target.host
+            let saved = library.hosts[id: original.id]
+            // Do not resurrect a deleted session or overwrite a concurrent edit.
+            guard !password.isEmpty, password.isLine, target.savedSession == (saved != nil),
+                let current = try? library.resolved(saved ?? original),
+                current.host == original.host, current.port == original.port, current.transport == original.transport,
+                current.credential == original.credential, current.login == original.login,
+                values[original.credential ?? original.id] == nil
+            else {
+                throw Failure(
+                    L("登录信息已变化，未保存密码。请检查会话设置。", "Login details changed. Password not saved. Check session settings."))
+            }
+            if let id = current.credential, var account = library.credentials[id: id] {
+                account.login.remember = true
+                library.credentials.upsert(account)
+                values[id] = password
+            } else {
+                var session = current
+                session.login.remember = true
+                library.hosts.upsert(session)
+                values[session.id] = password
+            }
+        }
     }
     func rememberRecent(_ id: UUID) {
         guard data.hosts[id: id] != nil, data.recents.first != id else { return }

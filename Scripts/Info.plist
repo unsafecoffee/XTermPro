@@ -6,8 +6,8 @@
 <key>CFBundleIdentifier</key><string>local.xtermpro.desktop</string>
 <key>CFBundleExecutable</key><string>XTermPro</string>
 <key>CFBundleIconFile</key><string>XTermPro.icns</string>
-<key>CFBundleVersion</key><string>101</string>
-<key>CFBundleShortVersionString</key><string>1.0.1</string>
+<key>CFBundleVersion</key><string>102</string>
+<key>CFBundleShortVersionString</key><string>1.0.2</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>en</string></array>

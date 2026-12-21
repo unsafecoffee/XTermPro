@@ -125,9 +125,11 @@ extension Lab {
     let seen = Guarded([String]())
     master.onPrompt = { p in
         seen.with { $0.append(p.message) }
-        return p.message.lowercased().contains("verification code") ? try? lab.read("otp") : nil
+        guard p.message.lowercased().contains("verification code") else { return nil }
+        return try? LoginReply(value: lab.read("otp"), remember: true)
     }
-    try master.start()
+    let password = try master.start()
+    #expect(password == nil)
     #expect(master.connected)
     #expect(seen.snapshot.count == 1)
 }
@@ -255,7 +257,7 @@ func secureFTP() throws {
     let requested = Guarded([Bool]())
     first.onPrompt = { prompt in
         requested.with { $0.append(prompt.confirmation) }
-        return prompt.confirmation ? "yes" : nil
+        return prompt.confirmation ? LoginReply(value: "yes") : nil
     }
     try first.start()
     #expect(requested.snapshot == [true])

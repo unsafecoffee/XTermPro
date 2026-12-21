@@ -6,6 +6,37 @@ struct LoginPrompt {
     let host: Host
     let message: String
     let confirmation: Bool
+    let isPassword: Bool
+    let acceptsStoredSecret: Bool
+
+    init(host: Host, kind: String, text: String) {
+        self.host = host
+        message = text.clean
+        confirmation = kind == "confirm" || text.contains("(yes/no")
+        let secret = !confirmation && kind.isEmpty
+        isPassword =
+            secret && host.transport.usesSSH && [.password, .automatic].contains(host.login.method)
+            && Self.passwordPrompt(message, user: host.login.user)
+        acceptsStoredSecret =
+            isPassword
+            || (secret && host.login.method == .key && text.hasPrefix("Enter passphrase for key "))
+    }
+
+    private static func passwordPrompt(_ message: String, user: String) -> Bool {
+        // Only the standard OpenSSH user@host prompt is eligible. In particular,
+        // never treat an arbitrary keyboard-interactive challenge as a password.
+        let suffix = "'s password:"
+        guard message.hasSuffix(suffix), message.isLine else { return false }
+        let address = message.dropLast(suffix.count)
+        guard let at = address.lastIndex(of: "@"), !address.contains(where: \.isWhitespace),
+            at != address.startIndex, address.index(after: at) != address.endIndex
+        else { return false }
+        return user.isEmpty || address[..<at] == user
+    }
+}
+struct LoginReply {
+    let value: String
+    var remember = false
 }
 struct SSHFailure: LocalizedError {
     var message: String
@@ -64,6 +95,7 @@ final class SSHMaster {
         var stopped = false
         var process: Process?
         var credential: String?
+        var passwordToSave: String?
         var listener: Int32 = -1
         var ready = false
         var inPrompt = false
@@ -76,7 +108,7 @@ final class SSHMaster {
     var connected: Bool { state.with { $0.ready && !$0.stopped && $0.process?.isRunning == true } }
     var asking: Bool { state.with { $0.inPrompt } }
     var onEnd: ((SSHFailure) -> Void)?
-    var onPrompt: ((LoginPrompt) -> String?)?
+    var onPrompt: ((LoginPrompt) -> LoginReply?)?
     var onAuth: ((Bool) -> Void)?
 
     init(
@@ -143,7 +175,8 @@ final class SSHMaster {
     var scpOptions: [String] {
         ["-F", "/dev/null", "-o", "ControlPath=\(control)", "-o", "BatchMode=yes", "-o", "ProxyCommand=/usr/bin/false"]
     }
-    func start() throws {
+    /// Returns an opted-in password only once the authenticated master is ready.
+    @discardableResult func start() throws -> String? {
         guard Files.fm.isExecutableFile(atPath: helper.path) else {
             throw Failure(L("应用缺少认证组件，请重新构建", "Missing prompt helper. Rebuild the app."))
         }
@@ -197,15 +230,16 @@ final class SSHMaster {
         while process.isRunning && !state.with({ $0.stopped || $0.cancelled }) {
             if Files.fm.fileExists(atPath: control) {
                 if (try? Child.run(Child.ssh, channel(["-O", "check"]), timeout: 2).code) == 0 {
-                    let done = state.with { state -> Bool in
-                        if state.stopped || state.cancelled || !process.isRunning { return false }
+                    let result = state.with { state -> (ready: Bool, password: String?) in
+                        if state.stopped || state.cancelled || !process.isRunning { return (false, nil) }
                         state.credential = nil
                         state.ready = true
-                        return true
+                        defer { state.passwordToSave = nil }
+                        return (true, state.passwordToSave)
                     }
-                    guard done else { break }
+                    guard result.ready else { break }
                     closePrompt()
-                    return
+                    return result.password
                 }
             }
             if !asking { ticks += 1 }
@@ -227,37 +261,36 @@ final class SSHMaster {
             return n >= 0 ? String(decoding: data.prefix(Int(n)), as: UTF8.self) : nil
         }
         guard let kind = get(), let text = get(), !state.with({ $0.stopped }) else { return }
-        let confirm = kind == "confirm" || text.contains("(yes/no")
-        let passphrase = text.hasPrefix("Enter passphrase for key ")
-        let standardPassword = text.clean.hasSuffix("'s password:")
-        let useStored =
-            !confirm && kind != "none"
-            && (passphrase && host.login.method == .key
-                || standardPassword && [.password, .automatic].contains(host.login.method))
-        var reply: String?
-        if useStored {
-            reply = state.with { s in
-                defer { s.credential = nil }
-                return s.credential
-            }
+        let prompt = LoginPrompt(host: host, kind: kind, text: text)
+        var reply = state.with { s -> LoginReply? in
+            // A later challenge may be a fallback after a rejected password.
+            s.passwordToSave = nil
+            guard prompt.acceptsStoredSecret, let value = s.credential else { return nil }
+            s.credential = nil
+            return LoginReply(value: value)
         }
         if reply == nil {
             state.with { $0.inPrompt = true }
             onAuth?(true)
             Self.promptGate.lock()
             if !state.with({ $0.stopped }) {
-                reply = onPrompt?(LoginPrompt(host: host, message: text.clean, confirmation: confirm))
+                reply = onPrompt?(prompt)
             }
             Self.promptGate.unlock()
             state.with { $0.inPrompt = false }
             onAuth?(false)
         }
-        guard let reply, reply.isLine, !state.with({ $0.stopped }) else {
+        guard let reply, reply.value.isLine, !state.with({ $0.stopped }) else {
             state.with { $0.cancelled = true }
             return
         }
-        let bytes = reply.utf8Data
-        _ = bytes.withUnsafeBytes { xt_send(fd, $0.baseAddress, $0.count) }
+        if prompt.isPassword && reply.remember && !reply.value.isEmpty {
+            state.with { if !$0.stopped { $0.passwordToSave = reply.value } }
+        }
+        let bytes = reply.value.utf8Data
+        if bytes.withUnsafeBytes({ xt_send(fd, $0.baseAddress, $0.count) }) != 0 {
+            state.with { $0.passwordToSave = nil }
+        }
     }
     func execute(_ command: String, timeout: Double = 30, cancel: (() -> Bool)? = nil) throws -> JobOutput {
         guard connected, !command.utf8.contains(0) else {
@@ -288,6 +321,7 @@ final class SSHMaster {
             s.stopped = true
             s.ready = false
             s.credential = nil
+            s.passwordToSave = nil
             return s.process
         }
         closePrompt()

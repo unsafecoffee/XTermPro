@@ -48,7 +48,7 @@ enum SettingsID: String, Identifiable, CaseIterable {
         case .keys: return "全局 唤出 按键 自定义 热键 快捷键 发送 换行 历史 搜索 shortcuts hotkey keyboard"
         case .connection:
             return
-                "SSH FTP SFTP 登录 账号 认证 密码 公共 凭据 私钥 保活 重连 并发 隧道 keepalive login password host tunnel identities reconnect"
+                "SSH FTP SFTP 登录 账号 认证 默认记住密码 保存密码 公共 凭据 私钥 保活 重连 并发 隧道 keepalive login remember password by default save host tunnel identities reconnect"
         case .commands:
             return
                 "快捷 撰写 栏 发送 命令 历史 批量 目标 风险 关键字 预览 行数 超时 补全 同步 history command batch completion script snippet timeout"
@@ -82,7 +82,11 @@ enum SettingsID: String, Identifiable, CaseIterable {
                 "keywords", "cursorColor", "darkBG", "darkFG", "lightBG", "lightFG",
             ]
         case .keys: return KeyMap.defaults.keys.map { "key." + $0 } + ["hotKeys"]
-        case .connection: return ["keep", "keepSeconds", "reconnect", "reconnectTries", "reconnectDelay", "maxConnect"]
+        case .connection:
+            return [
+                "rememberPassword", "keep", "keepSeconds", "reconnect", "reconnectTries", "reconnectDelay",
+                "maxConnect",
+            ]
         case .commands:
             return [
                 "quickVisible", "composerVisible", "composerHeight", "quickRows", "commandTimeout", "parallel",
@@ -443,6 +447,12 @@ extension SettingsPage {
     }
     @ViewBuilder var connection: some View {
         Card(L("登录方式", "Authentication")) {
+            flag(
+                "rememberPassword", L("默认记住密码", "Remember passwords by default"),
+                L(
+                    "登录已保存的独立 SSH 或 SFTP 会话时，默认勾选「记住密码」。登录成功后在本机加密保存。关闭此项会保留已存密码。",
+                    "Preselect Remember password for saved, individual SSH and SFTP sessions. Passwords are encrypted locally after login. Turning this off keeps saved passwords."
+                ))
             HStack {
                 Text(
                     L("已保存 \(store.data.credentials.count) 套公共凭据", "\(store.data.credentials.count) shared identities"))
@@ -837,7 +847,7 @@ extension SettingsPage {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("XTerm Pro").font(.title.bold())
                     Text(
-                        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.1")
+                        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.2")
                             + "    ·    macOS   /   Apple Silicon + Intel"
                     ).foregroundStyle(Color.muted)
                 }

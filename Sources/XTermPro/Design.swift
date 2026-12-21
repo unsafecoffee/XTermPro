@@ -300,24 +300,45 @@ enum Dialog {
     static func input(
         _ title: String, _ value: String = "", hint: String = "", detail: String = "", secret: Bool = false
     ) -> String? {
+        let (a, input) = inputPanel(title, detail: detail, secret: secret)
+        input.stringValue = value
+        input.placeholderString = hint
+        return a.runModal() == .alertFirstButtonReturn ? input.stringValue : nil
+    }
+    private static func inputPanel(_ title: String, detail: String, secret: Bool) -> (NSAlert, NSTextField) {
         let a = alert(title, detail, icon: false)
         let frame = NSRect(x: 0, y: 0, width: 358, height: 27)
         let input: NSTextField = secret ? NSSecureTextField(frame: frame) : NSTextField(frame: frame)
-        input.stringValue = value
-        input.placeholderString = hint
         a.accessoryView = input
         a.window.initialFirstResponder = input
         a.addButton(withTitle: L("确定", "OK"))
         a.addButton(withTitle: L("取消", "Cancel"))
-        return a.runModal() == .alertFirstButtonReturn ? input.stringValue : nil
+        return (a, input)
     }
-    static func prompt(_ request: LoginPrompt) -> String? {
+    static func prompt(_ request: LoginPrompt, target: LoginPasswordTarget?, prefs: Preferences) -> LoginReply? {
         if request.confirmation {
             return confirm(
                 L("核对主机指纹", "Verify host fingerprint") + " · " + request.host.title, request.message,
-                L("信任并继续", "Trust & connect"), destructive: false) ? "yes" : nil
+                L("信任并继续", "Trust & connect"), destructive: false) ? LoginReply(value: "yes") : nil
         }
-        return input(L("身份验证", "Authentication") + " · " + request.host.address, detail: request.message, secret: true)
+        let (alert, field) = inputPanel(
+            L("身份验证", "Authentication") + " · " + request.host.address, detail: request.message, secret: true)
+        if request.isPassword, let target {
+            alert.showsSuppressionButton = true
+            let checkbox = alert.suppressionButton
+            if target.host.credential != nil {
+                checkbox?.title = L("记住密码，供所有关联会话使用", "Remember password for all linked sessions")
+            } else if !target.savedSession {
+                checkbox?.title = L("保存会话并记住密码", "Save session and remember password")
+            } else {
+                checkbox?.title = L("记住密码", "Remember password")
+            }
+            checkbox?.state = target.checkedByDefault(prefs) ? .on : .off
+        }
+        defer { field.stringValue = "" }
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return LoginReply(
+            value: field.stringValue, remember: alert.showsSuppressionButton && alert.suppressionButton?.state == .on)
     }
     static func files(folders: Bool = false, multiple: Bool = false, either: Bool = false, at: URL? = nil) -> [URL] {
         let panel = NSOpenPanel()

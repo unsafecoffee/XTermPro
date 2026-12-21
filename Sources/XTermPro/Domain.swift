@@ -322,7 +322,7 @@ struct Preferences: Codable, Equatable {
         "cursor": "block", "blink": "1", "mouse": "paste", "tabTitle": "name", "startup": "home",
         "confirmClose": "1", "confirmPaste": "1", "encoding": "UTF-8", "keywords": "ERROR,FAILED,WARNING",
         "quickVisible": "1", "composerVisible": "1", "composerHeight": "46", "quickRows": "1",
-        "keep": "1", "keepSeconds": "30", "reconnectTries": "3", "reconnectDelay": "5",
+        "rememberPassword": "1", "keep": "1", "keepSeconds": "30", "reconnectTries": "3", "reconnectDelay": "5",
         "parallel": "3", "commandTimeout": "30", "historyCount": "2000", "historyDays": "180",
         "risks": "rm,shutdown,reboot,mkfs,dd,drop database,truncate,poweroff,halt,init 0,chmod -R,chown -R",
         "uploadTarget": "current", "fixedPath": "/tmp", "fileStyle": "dual", "verify": "1", "editBackup": "1",

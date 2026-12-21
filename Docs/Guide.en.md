@@ -32,6 +32,15 @@ Hold Command to select several sessions. In bulk edit, tick only the fields you 
 
 Choose password, key file, SSH Agent, keyboard-interactive or automatic authentication. Enter one-time codes for each challenge. The system OpenSSH client may apply your local SSH configuration or host aliases. The app saves credentials outside macOS Keychain.
 
+### Remember or forget a password
+
+Open a saved SSH or SFTP session with an individual login from the sidebar. The standard password prompt preselects **Remember password**. After successful authentication, XTerm Pro encrypts the password on this Mac. Reopen the same session from the sidebar to reuse it, even after quitting the app. Passwords typed only into an earlier version’s login prompt must be entered once more.
+
+- Clear the checkbox for a single login. To change the default, open **Settings → Connections → Remember passwords by default**. Turning it off keeps existing passwords.
+- To forget a password, right-click the session, choose **Edit session → Connection**, clear **Remember password** and save. You can also enter a replacement here.
+- For Quick Connect, select **Save session and remember password** to add the session to the sidebar. Saving a shared password requires an explicit selection and applies to every linked session. Manage it under **Session → Shared credentials**.
+- Canceled or unsuccessful logins do not save the entered password. The switch does not apply to fingerprints, one-time codes, key passphrases or custom interactive challenges. To remember a key passphrase, change the session or shared identity settings.
+
 If a required credential or key is missing after migration, relink it before connecting. Keep passwords out of command text, labels, snippets and notes.
 
 ### Connection policy

@@ -213,6 +213,7 @@ final class Session: ObservableObject, Identifiable, TerminalViewDelegate {
         }
         do {
             let master = try SSHMaster(identity: identity, preferences: prefs)
+            let passwordTarget = LoginPasswordTarget(identity, in: desk.library)
             self.master = master
             master.onAuth = { [weak self] asking in
                 DispatchQueue.main.async {
@@ -225,10 +226,12 @@ final class Session: ObservableObject, Identifiable, TerminalViewDelegate {
             }
             master.onPrompt = { [weak self] prompt in
                 mainSync {
-                    guard let self, self.generation == token, self.desk?.studio.store.isLocked == false else {
+                    guard let self, self.generation == token, let store = self.desk?.store, !store.isLocked else {
                         return nil
                     }
-                    return Dialog.prompt(prompt)
+                    let reply = Dialog.prompt(prompt, target: passwordTarget, prefs: store.prefs)
+                    guard self.generation == token, !store.isLocked else { return nil }
+                    return reply
                 }
             }
             master.onEnd = { [weak self] failure in
@@ -241,7 +244,13 @@ final class Session: ObservableObject, Identifiable, TerminalViewDelegate {
                 DispatchQueue.main.async { [weak self, weak master] in
                     guard let self, let master, self.generation == token else { return }
                     switch result {
-                    case .success:
+                    case .success(let password):
+                        if let password, let passwordTarget, let desk = self.desk,
+                            desk.store.saveLoginPassword(password, for: passwordTarget)
+                        {
+                            self.host = desk.library.hosts[id: host.id] ?? host
+                            desk.message(L("密码已在本机加密保存", "Password saved locally with encryption"))
+                        }
                         self.site = RemoteSite(host: identity.host, ssh: master)
                         if host.transport == .ssh {
                             self.startTerminal(path: Child.ssh, args: master.channel(["-tt"]))
