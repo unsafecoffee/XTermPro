@@ -53,7 +53,7 @@ final class ConsoleView: LocalProcessTerminalView {
     }
 
     func apply(_ prefs: Preferences) {
-        let light = prefs["theme"] == "light"
+        let light = prefs.terminalIsLight
         let size = prefs.number("fontSize", 9...44)
         if size != configuredSize { zoomSize = nil }
         configuredSize = size
@@ -68,7 +68,7 @@ final class ConsoleView: LocalProcessTerminalView {
         nativeBackgroundColor = prefs.terminalBackground
         backgroundOpacity = illustrated ? 0 : 1
         caretTextColor = illustrated ? prefs.terminalBackground : nil
-        caretColor = .hex(prefs["cursorColor"], NSColor(rgb: light ? 0x046C9B : 0x89D9FF))
+        caretColor = prefs.terminalCursor
         selectedTextBackgroundColor = NSColor(rgb: light ? 0xC8E9FE : 0x285579)
         selectedTextForegroundColor = nativeForegroundColor
         let blink = prefs.enabled("blink")

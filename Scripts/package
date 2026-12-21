@@ -21,7 +21,7 @@ cp Scripts/Info.plist "$folder/Contents/Info.plist"
 cp Vendor/{SwiftTerm,Sparkle}-LICENSE.txt THIRD_PARTY_NOTICES.md "$folder/Contents/Resources/"
 cp LICENSE "$folder/Contents/Resources/XTermPro-LICENSE.txt"
 gallery=(Sources/Wallpapers/*.png)
-[[ ${#gallery} -eq 7 ]] || { echo "Expected seven built-in wallpapers" >&2; exit 1; }
+[[ ${#gallery} -eq 28 ]] || { echo "Expected 28 built-in wallpapers" >&2; exit 1; }
 mkdir "$folder/Contents/Resources/Wallpapers"
 cp "${gallery[@]}" "$folder/Contents/Resources/Wallpapers/"
 if [[ "$name" != "XTerm Pro" ]]; then

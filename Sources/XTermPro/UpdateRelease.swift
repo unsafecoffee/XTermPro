@@ -4,7 +4,7 @@ import Foundation
 struct UpdateVersion: Comparable, CustomStringConvertible {
     private let parts: [Int]
     var description: String { parts.map(String.init).joined(separator: ".") }
-    static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.8"
+    static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.9"
 
     init?(_ value: String) {
         let fields = value.split(separator: ".", omittingEmptySubsequences: false)

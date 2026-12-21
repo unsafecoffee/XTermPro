@@ -30,11 +30,13 @@ Hold `⌘` and scroll with the mouse wheel or two fingers on the trackpad to tem
 
 ### Choose a background
 
-In **Settings → Terminal & input → Background image**, select a thumbnail to preview it. Click **Done** to apply it to terminals and the start page. All seven backgrounds are available offline. Select **Solid color** to turn off the image.
+Open **Settings → Terminal & input → Background image** to browse 28 offline wallpapers. Choose from **Genshin** (8 individual portraits), **Childhood** (4), **Scenery** (8) and **Solids** (8). Browsing a category keeps your current selection. Click a thumbnail to preview it, then click **Done** to apply it to terminals and the start page. Click **×** to discard changes. Settings reopens on the category of your selected wallpaper.
+
+Solid colors use the exact color shown on each swatch and the corresponding light or dark terminal text palette. The app theme stays the same. Choose **Default** to return to the background configured in **Text & colors**.
 
 Choose a local image or drop it onto the card. After trying a built-in background, select **My image** to return to your last import. XTerm Pro keeps one local copy on this Mac. Changes to this copy, including removal, take effect when you click **Done**. Your original stays intact.
 
-Adjust opacity beside the preview. Choose **Fill** to cover the pane, **Fit** to show the entire image, or **Stretch** to match the pane’s proportions.
+For illustrations, scenery and imported pictures, adjust opacity beside the preview. Choose **Fill** to cover the pane, **Fit** to show the entire image, or **Stretch** to match the pane’s proportions. Switching to a solid preserves these settings.
 
 ### Connect to a server
 

@@ -96,12 +96,12 @@ final class SettingsDraft: ObservableObject {
     }
     func selectWallpaper(_ source: WallpaperSource) async throws {
         guard !closed, !loading else { throw CancellationError() }
-        if source == prefs.wallpaperSource && (source == .solid || wallpaper != nil) { return }
+        if source == prefs.wallpaperSource && (!source.usesImage || wallpaper != nil) { return }
         let token = UUID()
         loadingID = token
         defer { if loadingID == token { loadingID = nil } }
         let pixels: CGImage?
-        if source == .solid {
+        if !source.usesImage {
             pixels = nil
         } else if let imported, source == .custom(imported.id) {
             pixels = imported.pixels

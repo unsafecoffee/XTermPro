@@ -14,7 +14,7 @@ The [Sparkle distribution notices](Vendor/Sparkle-LICENSE.txt) also ship in `Con
 
 ## Wallpaper artwork
 
-The seven backgrounds in `Sources/Wallpapers` were generated for XTerm Pro using OpenAI image generation. Liyue Lanterns and Inazuma Moon are unofficial Genshin Impact fan illustrations featuring Zhongli and the Raiden Shogun. XTerm Pro is an independent project.
+The 28 backgrounds in `Sources/Wallpapers` include eight solid sRGB colors and 20 illustrations and landscapes created for XTerm Pro using OpenAI image generation. The eight Genshin Impact portraits are unofficial fan art featuring Zhongli, the Raiden Shogun, Kaedehara Kazuha, Tartaglia, Hu Tao, Ganyu, Nahida and Furina. XTerm Pro is an independent project.
 
 ## Platform and test tools
 

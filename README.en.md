@@ -38,6 +38,7 @@ XTerm Pro requires **macOS 14 or later**. Both downloads support Apple Silicon a
 | Send commands | Open the composer with `⌘E` and check the selected hosts. Choose **Run as jobs** for per-host output, exit codes and elapsed time. Each job starts in the login user's default directory. |
 | Transfer files | Drop files onto an SSH terminal. If the shell reports its directory using OSC 7, the upload dialog suggests that path. Otherwise select the destination manually. Press `⌘U` for file management and remote editing. |
 | Monitor systems | Enable Linux metrics and alerts per session, inspect logs and recordings, or configure tunnels and encrypted backups. |
+| Choose a terminal background | Under **Settings → Terminal & input → Background image**, browse 28 offline wallpapers in Genshin, Childhood, Scenery and Solids, or drop in a local image. |
 
 Nested SSH sessions and containers do not change the host that handles file transfers. Verify the destination before uploading.
 

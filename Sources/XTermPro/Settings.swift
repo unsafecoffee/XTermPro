@@ -45,7 +45,8 @@ enum SettingsID: String, Identifiable, CaseIterable {
         case .terminal:
             return
                 "选中 自动复制 右键 粘贴 光标 前景 背景图片 自定义背景 内置背景 风景 原神 纯色 壁纸 透明度 不透明度 颜色 高亮 回滚 关键词 编码 字符集 字号 字体 行距 滚轮 缩放 GBK UTF-8 font size cursor clipboard paste mouse keywords scroll background image wallpaper gallery zoom "
-                + WallpaperPreset.allCases.map(\.detail).joined(separator: " ")
+                + "童年回忆 壁纸主题 genshin impact scenery childhood solids "
+                + WallpaperPreset.allCases.map(\.keywords).joined(separator: " ")
         case .keys: return "全局 唤出 按键 自定义 热键 快捷键 发送 换行 历史 搜索 shortcuts hotkey keyboard"
         case .connection:
             return
@@ -67,7 +68,8 @@ enum SettingsID: String, Identifiable, CaseIterable {
                 "iCloud 同步 迁移 配置 位置 目录 定时 导入 导出 备份 密码 恢复 共享 私钥 sync password export import restore schedule credentials"
         case .storage: return "偏好设置 数据 目录 容量 缓存 临时文件 清理 空间 重置 cache data disk preferences reset"
         case .about:
-            return "许可证 版本 帮助 使用手册 说明书 软件更新 检查更新 自动更新 自动检查更新 MITNC SwiftTerm Sparkle help version licenses guide updates check automatic"
+            return
+                "许可证 版本 帮助 使用手册 说明书 软件更新 检查更新 自动更新 自动检查更新 MITNC SwiftTerm Sparkle help version licenses guide updates check automatic"
         }
     }
     func contains(_ q: String) -> Bool {
@@ -411,7 +413,7 @@ extension SettingsPage {
         }
     }
     @ViewBuilder var terminal: some View {
-        WallpaperSettings(store: draft)
+        WallpaperSettings(store: draft, search: query)
         Card(L("文字与色彩", "Text & colors")) {
             row(L("等宽字体", "Monospace font"), "font") {
                 // Saved family names such as Menlo resolve to a face such as Menlo-Regular.
@@ -428,10 +430,19 @@ extension SettingsPage {
             number("spacing", L("行距", "Line spacing"), 100...180, suffix: "%")
             number("scroll", L("回滚行数", "Scrollback lines"), 100...200000)
             HStack {
-                let light = draft.prefs["theme"] == "light"
+                let light = draft.prefs.terminalIsLight
                 color(light ? "lightFG" : "darkFG", L("前景", "Text"), light ? 0x192F44 : 0xDFEAF7)
                 Spacer()
-                color(light ? "lightBG" : "darkBG", L("背景", "Background"), light ? 0xFFFFFF : 0x0D1826)
+                if let swatch = draft.prefs.wallpaperSource.preset?.swatch {
+                    HStack(spacing: 7) {
+                        Text(L("背景", "Background"))
+                        Circle().fill(Color(swatch.rgb)).frame(width: 16, height: 16)
+                            .overlay(Circle().stroke(Color.muted, lineWidth: 1))
+                        Text(swatch.hex).font(.system(size: 12, design: .monospaced))
+                    }.help(L("选择「默认背景」后可自定义颜色", "Choose Default to customize the background color"))
+                } else {
+                    color(light ? "lightBG" : "darkBG", L("背景", "Background"), light ? 0xFFFFFF : 0x0D1826)
+                }
                 Spacer()
                 color("cursorColor", L("光标", "Cursor"), light ? 0x046C9B : 0x89D9FF)
             }

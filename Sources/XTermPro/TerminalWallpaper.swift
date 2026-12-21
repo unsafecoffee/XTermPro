@@ -25,13 +25,18 @@ enum WallpaperMode: String, CaseIterable {
 }
 
 extension Preferences {
+    var terminalIsLight: Bool { wallpaperSource.preset?.swatch?.light ?? (self["theme"] == "light") }
     var terminalBackground: NSColor {
+        if let swatch = wallpaperSource.preset?.swatch { return NSColor(rgb: swatch.rgb) }
         let light = self["theme"] == "light"
         return .hex(self[light ? "lightBG" : "darkBG"], NSColor(rgb: light ? 0xFFFFFF : 0x0D1826))
     }
     var terminalForeground: NSColor {
-        let light = self["theme"] == "light"
+        let light = terminalIsLight
         return .hex(self[light ? "lightFG" : "darkFG"], NSColor(rgb: light ? 0x192F44 : 0xDFEAF7))
+    }
+    var terminalCursor: NSColor {
+        .hex(self["cursorColor"], NSColor(rgb: terminalIsLight ? 0x046C9B : 0x89D9FF))
     }
     var wallpaperID: UUID? { UUID(uuidString: self["device.wallpaper"]) }
     var wallpaperOpacity: Int { number("device.wallpaperOpacity", 0...100) }
@@ -138,6 +143,7 @@ struct TerminalBackdrop<Provider: WallpaperProvider>: View {
 
 struct WallpaperSettings: View {
     @ObservedObject var store: SettingsDraft
+    let search: String
     @Local private var adjusting = false
     @Local private var draft: Double?
     private var loading: Bool { store.loading }
@@ -151,8 +157,27 @@ struct WallpaperSettings: View {
             HStack(spacing: 10) {
                 Image(systemName: "photo").foregroundStyle(Color.ice)
                 Text(L("背景图片", "Background image")).font(.system(size: 15, weight: .semibold))
+                if let preset = source.preset {
+                    Text(preset.detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.muted)
+                        .lineLimit(1).layoutPriority(-1)
+                        .help(preset.detail)
+                }
                 Spacer()
                 if loading { ProgressView().controlSize(.small) }
+                Button {
+                    select(.solid)
+                } label: {
+                    HStack(spacing: 5) {
+                        if source == .solid { Image(systemName: "checkmark").accessibilityHidden(true) }
+                        Text(L("默认背景", "Default"))
+                    }
+                }
+                .buttonStyle(IceButton(compact: true))
+                .help(L("使用「文字与色彩」里的背景色", "Use the background from Text & colors"))
+                .accessibilityAddTraits(source == .solid ? .isSelected : [])
+                .accessibilityIdentifier("wallpaper.solid")
                 if let id = store.prefs.wallpaperID {
                     if source == .custom(id) {
                         Button(L("移除我的图片", "Remove my image")) {
@@ -176,13 +201,30 @@ struct WallpaperSettings: View {
                     if panel.runModal() == .OK, let url = panel.url { load(url) }
                 }.buttonStyle(IceButton(compact: true))
             }.disabled(loading)
-            WallpaperGallery(prefs: store.prefs, select: select).disabled(loading)
-            if store.wallpaper != nil {
+            WallpaperGallery(source: source, search: search, select: select).disabled(loading)
+            if let preset = source.preset, let swatch = preset.swatch {
+                HStack(spacing: 20) {
+                    preview.frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L("纯色背景", "Solid background")).font(.system(size: 14, weight: .medium))
+                        Text(
+                            swatch.light
+                                ? L(
+                                    "文字和光标使用浅色终端配色，界面主题保持不变。",
+                                    "Text and cursor use the light terminal palette. The app theme stays the same.")
+                                : L(
+                                    "文字和光标使用深色终端配色，界面主题保持不变。",
+                                    "Text and cursor use the dark terminal palette. The app theme stays the same.")
+                        )
+                        .font(.caption).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else if store.wallpaper != nil {
                 HStack(spacing: 20) {
                     preview.frame(maxWidth: .infinity)
                     displayOptions.frame(maxWidth: .infinity)
                 }
-            } else if source != .solid && failure.isEmpty {
+            } else if source.usesImage && failure.isEmpty {
                 Hint(
                     L("背景图不可用，已显示纯色。请重新选择图片。", "Image unavailable. Choose a new image to restore the background."),
                     warning: true)
@@ -215,7 +257,7 @@ struct WallpaperSettings: View {
                     Text("ready")
                     HStack(spacing: 6) {
                         Text("dev@mac ~ %")
-                        Rectangle().fill(Color.ice).frame(width: 7, height: 14)
+                        Rectangle().fill(Color(nsColor: store.prefs.terminalCursor)).frame(width: 7, height: 14)
                     }
                 }.font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundStyle(Color(nsColor: store.prefs.terminalForeground)).padding(12)

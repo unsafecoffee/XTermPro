@@ -48,6 +48,10 @@ struct TerminalPage: View {
                 Hairline()
                 StatusBar(desk: desk, session: tab, meter: tab.meter, journal: journal)
             }.background(Color.canvas)
+        } else if let swatch = store.prefs.wallpaperSource.preset?.swatch {
+            StartPage(desk: desk, store: store)
+                .background(Color(swatch.rgb))
+                .environment(\.colorScheme, swatch.light ? .light : .dark)
         } else {
             StartPage(desk: desk, store: store)
                 .background { if store.wallpaper != nil { TerminalBackdrop(store: store) } }

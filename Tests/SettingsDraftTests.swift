@@ -148,6 +148,39 @@ private func finishSettings(_ draft: SettingsDraft) throws {
     #expect(reopened.wallpaper != nil && Files.fm.fileExists(atPath: newFile.path))
 }
 
+@Test @MainActor func wallpaperThemeChangesRespectCancelAndKeepTheLocalCopy() async throws {
+    let root = try temporary()
+    defer { try? Files.fm.removeItem(at: root) }
+    let store = Catalog(root: root)
+    try await store.chooseWallpaper(try #require(WallpaperPreset.inazuma.url))
+    let id = try #require(store.prefs.wallpaperID)
+    let file = TerminalWallpaper.file(id, in: root)
+    let original = try Data(contentsOf: file)
+    let initial = store.data
+    let cancelled = editSettings(store)
+    try await cancelled.selectWallpaper(.preset(.ganyu))
+    try await cancelled.selectWallpaper(.preset(.ricePaper))
+    #expect(cancelled.wallpaper == nil && cancelled.prefs.terminalIsLight)
+    cancelled.close()
+    #expect(store.data == initial && store.wallpaper != nil)
+    #expect(Catalog(root: root).prefs.wallpaperSource == .custom(id))
+    let draft = editSettings(store)
+    try await draft.selectWallpaper(.preset(.courtyard))
+    try await draft.selectWallpaper(.preset(.train))
+    draft.set("device.wallpaperOpacity", "33")
+    try await draft.selectWallpaper(.preset(.whiteTea))
+    try finishSettings(draft)
+    let reopened = Catalog(root: root)
+    #expect(reopened.wallpaper == nil && reopened.prefs.wallpaperSource == .preset(.whiteTea))
+    #expect(reopened.prefs.wallpaperID == id && reopened.prefs.wallpaperOpacity == 33)
+    let restore = editSettings(reopened)
+    try await restore.selectWallpaper(.solid)
+    try await restore.selectWallpaper(.custom(id))
+    try finishSettings(restore)
+    #expect(reopened.wallpaper != nil && reopened.prefs.wallpaperSource == .custom(id))
+    #expect(try Data(contentsOf: file) == original)
+}
+
 @Test @MainActor func settingsFailedSaveKeepsDraftAndRollsBackEffects() async throws {
     let root = try temporary()
     defer { try? Files.fm.removeItem(at: root) }

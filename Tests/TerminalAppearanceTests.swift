@@ -9,16 +9,30 @@ import Testing
     let catalog = Catalog(root: root)
     let presets = WallpaperPreset.allCases
     #expect(catalog.prefs.wallpaperSource == .solid)
-    #expect(presets.count == 7)
+    #expect(presets.count == 28)
+    #expect(WallpaperTheme.allCases.flatMap(\.items) == presets)
+    #expect(WallpaperTheme.genshin.items == [.liyue, .inazuma, .kazuha, .childe, .hutao, .ganyu, .nahida, .furina])
+    #expect(WallpaperTheme.childhood.items == [.console, .school, .courtyard, .newyear])
+    #expect(WallpaperTheme.scenery.items == [.aurora, .mist, .cape, .forest, .dunes, .canal, .train, .reef])
+    #expect(WallpaperTheme.colors.items.count == 8)
+    #expect(Set(WallpaperTheme.genshin.items.compactMap(\.character)).count == 8)
     #expect(Set(presets.compactMap(\.url)).count == presets.count)
     for item in presets {
-        let thumb = try #require(WallpaperPreset.thumbnails[item])
-        #expect(thumb.width <= 480 && thumb.height > 0)
+        let thumb = await WallpaperThumbnails.shared.image(for: item)
         try await catalog.selectWallpaper(.preset(item))
-        let pixels = try #require(catalog.wallpaper)
-        #expect(pixels.width > thumb.width && pixels.width > pixels.height)
+        if item.theme == .colors {
+            #expect(item.swatch != nil && thumb == nil && catalog.wallpaper == nil)
+        } else {
+            let small = try #require(thumb)
+            let pixels = try #require(catalog.wallpaper)
+            #expect(small.width <= 480 && small.height > 0)
+            #expect(pixels.width > small.width && pixels.width > pixels.height)
+        }
         #expect(catalog.prefs.wallpaperID == nil)
         #expect(catalog.prefs.wallpaperSource == .preset(item))
+        let restored = Catalog(root: root)
+        #expect(restored.prefs.wallpaperSource == .preset(item))
+        #expect((restored.wallpaper != nil) == (item.theme != .colors))
         let revision = catalog.data.revision
         try await catalog.selectWallpaper(.preset(item))
         #expect(catalog.data.revision == revision)
@@ -26,11 +40,55 @@ import Testing
     #expect(!Files.fm.fileExists(atPath: root.appendingPathComponent("Backgrounds").path))
     #expect(!catalog.prefs.portable.keys.contains { $0.hasPrefix("device.wallpaper") })
     let reopened = Catalog(root: root)
-    #expect(reopened.prefs.wallpaperSource == .preset(.dunes))
-    #expect(reopened.wallpaper != nil)
+    #expect(reopened.prefs.wallpaperSource == .preset(.lilac))
+    #expect(reopened.wallpaper == nil)
     try await reopened.selectWallpaper(.solid)
     #expect(reopened.wallpaper == nil)
     #expect(Catalog(root: root).prefs.wallpaperSource == .solid)
+}
+
+@Test func galleryFindsThemesByNameCharacterAndSwatch() {
+    #expect(WallpaperTheme.matching("") == nil)
+    #expect(WallpaperTheme.matching("Kazuha") == .genshin)
+    #expect(WallpaperTheme.matching("达达利亚") == .genshin)
+    #expect(WallpaperTheme.matching("school") == .childhood)
+    #expect(WallpaperTheme.matching("train") == .scenery)
+    #expect(WallpaperTheme.matching("#F8F1E4") == .colors)
+    #expect(SettingsID.terminal.contains("童年回忆"))
+    #expect(SettingsID.terminal.contains("wallpaper Ganyu"))
+}
+
+@Test func gallerySolidColorsMatchBundledFilesAndKeepPreferences() throws {
+    let swatches = WallpaperTheme.colors.items
+    #expect(Set(swatches.compactMap { $0.swatch?.rgb }).count == 8)
+    #expect(swatches.filter { $0.swatch?.light == true }.count == 4)
+    for item in swatches {
+        let swatch = try #require(item.swatch)
+        let url = try #require(item.url)
+        let png = try #require(TerminalWallpaper.read(url, maxDimension: 1))
+        let context = try #require(
+            CGContext(
+                data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        context.draw(png, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let pixel = try #require(context.data).load(as: UInt32.self).bigEndian
+        #expect(Int(pixel >> 8) == swatch.rgb)
+        var prefs = Preferences()
+        prefs["theme"] = swatch.light ? "dark" : "light"
+        prefs["darkBG"] = "112233"
+        prefs["lightBG"] = "FDFCFB"
+        prefs["device.wallpaperOpacity"] = "44"
+        let original = prefs
+        try prefs.selectWallpaper(.preset(item))
+        #expect(prefs.terminalIsLight == swatch.light)
+        #expect(prefs.terminalBackground.hex == String(swatch.hex.dropFirst()))
+        #expect(prefs.terminalForeground.hex == (swatch.light ? "192F44" : "DFEAF7"))
+        #expect(prefs.terminalCursor.hex == (swatch.light ? "046C9B" : "89D9FF"))
+        #expect(prefs["theme"] == original["theme"] && prefs.wallpaperOpacity == 44)
+        try prefs.selectWallpaper(.solid)
+        #expect(prefs == original)
+    }
 }
 
 @Test @MainActor func galleryPreservesPreviousCustomImage() async throws {
