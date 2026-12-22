@@ -128,136 +128,151 @@ struct StartPage: View {
 }
 struct PaneGrid: View {
     @ObservedObject var desk: Desk
-    @ObservedObject var canvas: PaneCanvas
-    init(desk: Desk) {
-        self.desk = desk
-        self.canvas = desk.canvas
-    }
+
     var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                if let dock = desk.dock {
+                    docked(DockLayout(dock, size: geo.size))
+                } else {
+                    floating(geo.size)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .background(PaneSurface(canvas: desk.canvas))
+            .overlay { PanePreviewLayer(canvas: desk.canvas).allowsHitTesting(false) }
+            .clipped()
+        }
+    }
+
+    @ViewBuilder private func docked(_ plan: DockLayout) -> some View {
+        Color.line
+        ForEach(plan.panes) { item in
+            if let tab = desk.tabs[id: item.group.active], desk.paneZoom == nil || desk.paneZoom == tab.id {
+                let rect = desk.paneZoom == nil ? item.frame : plan.bounds
+                Pane(desk: desk, tab: tab, split: true, group: item.group)
+                    .frame(width: rect.width, height: rect.height)
+                    .background(Color.canvas)
+                    .contentShape(Rectangle())
+                    .clipped()
+                    .overlay {
+                        if desk.selected == tab.id {
+                            Rectangle().strokeBorder(Color.ice.opacity(0.65), lineWidth: 1).allowsHitTesting(false)
+                        }
+                    }
+                    .offset(x: rect.minX, y: rect.minY)
+            }
+        }
+        if desk.paneZoom == nil {
+            ForEach(plan.dividers) { divider in
+                let rect = divider.frame.insetBy(dx: divider.vertical ? -2 : 0, dy: divider.vertical ? 0 : -2)
+                DockDivider(desk: desk, divider: divider)
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY).zIndex(2)
+            }
+        }
+    }
+
+    @ViewBuilder private func floating(_ size: CGSize) -> some View {
         let items = desk.visible
         let split = items.count > 1
-        // A single terminal has one persistent mount. Keep its backdrop and
-        // container when switching tabs. Split panes follow their own sessions.
+        // Keep a persistent mount when switching tabs in the single-pane case.
         let slots = items.map { (id: split || desk.paneZoom != nil ? $0.id : nil, tab: $0) }
-        GeometryReader { geo in
-            let plan = desk.panePlan(geo.size)
-            let preview = canvas.preview
-            ZStack(alignment: .topLeading) {
-                Color.canvas
-                if split && !plan.floating && preview == nil {
-                    vacancyButtons(plan, count: items.count)
+        let plan = desk.panePlan(size)
+        Color.canvas
+        ForEach(slots, id: \.id) { slot in
+            let tab = slot.tab
+            let box = plan.points(plan.frames[tab.id] ?? PaneLayout.full)
+            let space: CGFloat = split ? 2 : 0
+            let radius: CGFloat = plan.floating ? 6 : 0
+            let front = desk.selected == tab.id
+            Pane(desk: desk, tab: tab, split: split || desk.paneZoom != nil)
+                .frame(width: max(1, box.width - space * 2), height: max(1, box.height - space * 2))
+                .background(Color.canvas)
+                .contentShape(Rectangle())
+                .clipShape(RoundedRectangle(cornerRadius: radius))
+                .overlay {
+                    if split {
+                        RoundedRectangle(cornerRadius: radius)
+                            .strokeBorder(front ? Color.ice.opacity(0.76) : Color.line, lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
                 }
-                ForEach(slots, id: \.id) { slot in
-                    let tab = slot.tab
-                    let moving = preview?.id == tab.id
-                    let frame =
-                        moving && (preview?.action == .move || preview?.action == .resize)
-                        ? preview?.frame : plan.frames[tab.id]
-                    let box = plan.points(frame ?? PaneLayout.full)
-                    let space: CGFloat = split ? 2 : 0
-                    let radius: CGFloat = plan.floating || moving ? 6 : 0
-                    let front = desk.selected == tab.id
-                    Pane(desk: desk, tab: tab, split: split || desk.paneZoom != nil)
-                        .frame(width: max(1, box.width - space * 2), height: max(1, box.height - space * 2))
-                        .background(Color.canvas)
-                        .clipShape(RoundedRectangle(cornerRadius: radius))
+                .shadow(color: .black.opacity(plan.floating && front ? 0.22 : 0), radius: 4, y: 2)
+                .offset(x: box.minX + space, y: box.minY + space)
+                .zIndex(Double(plan.layers.firstIndex(of: tab.id) ?? 0) + 1)
+        }
+    }
+}
+
+/// The only observer of pointer movement. Never redraw the terminal view
+/// hierarchy just because the hand moved over another drop target.
+private struct PanePreviewLayer: View {
+    @ObservedObject var canvas: PaneCanvas
+    var body: some View {
+        GeometryReader { _ in
+            if let preview = canvas.preview {
+                let box = preview.frame
+                if preview.divider {
+                    Color.ice.frame(width: box.width, height: box.height).offset(x: box.minX, y: box.minY)
+                } else {
+                    RoundedRectangle(cornerRadius: 6).fill(Color.ice.opacity(0.17))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.ice, lineWidth: 2))
                         .overlay {
-                            if split && (front || plan.floating) {
-                                RoundedRectangle(cornerRadius: radius)
-                                    .strokeBorder(
-                                        front ? Color.ice.opacity(0.76) : Color.line, lineWidth: moving ? 2 : 1
-                                    )
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .shadow(
-                            color: .black.opacity((plan.floating || moving) && front ? 0.22 : 0),
-                            radius: moving ? 10 : 4, y: 2
-                        )
-                        .opacity(moving && preview?.action != .resize ? (preview?.action == .move ? 0.9 : 0.35) : 1)
-                        .offset(x: box.minX + space, y: box.minY + space)
-                        .zIndex(moving ? Double(items.count + 1) : Double(plan.layers.firstIndex(of: tab.id) ?? 0) + 1)
-                }
-                if split && !plan.floating && preview == nil {
-                    fixedDividers(plan).zIndex(Double(items.count + 2))
-                }
-                if let preview, (preview.action != .move && preview.action != .resize) || plan.frames[preview.id] == nil
-                {
-                    let box = plan.points(preview.frame)
-                    RoundedRectangle(cornerRadius: 7).fill(Color.ice.opacity(0.17))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.ice, lineWidth: 2))
-                        .overlay {
-                            let partner = desk.tabs[id: preview.target].flatMap {
-                                plan.frames[$0.id] == nil ? $0.title : nil
-                            }
-                            Text(preview.action.label + (partner.map { " · " + $0 } ?? ""))
+                            Text(preview.label)
                                 .lineLimit(1).truncationMode(.middle).font(.system(size: 13, weight: .medium))
                                 .padding(.horizontal, 12).padding(.vertical, 6)
                                 .foregroundStyle(Color(0x0B2945)).background(Color(0x8AD8FF), in: Capsule())
                         }
                         .frame(width: max(1, box.width - 4), height: max(1, box.height - 4))
                         .offset(x: box.minX + 2, y: box.minY + 2)
-                        .allowsHitTesting(false).zIndex(Double(items.count + 3))
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-            .background(PaneSurface(canvas: canvas))
-            .clipped()
         }
+        .accessibilityHidden(true)
     }
-    @ViewBuilder func vacancyButtons(_ plan: PaneLayout, count: Int) -> some View {
-        ForEach(count..<max(count, plan.rows * plan.columns), id: \.self) { index in
-            let row = index / plan.columns
-            let column = index % plan.columns
-            let cut = plan.ratios[min(2, row + 1)]
-            let x =
-                plan.columns == 2
-                ? (column == 0 ? cut / 2 : (1 + cut) / 2)
-                : (Double(column) + 0.5) / Double(plan.columns)
-            let y =
-                plan.rows == 2
-                ? (row == 0 ? plan.ratios[0] / 2 : (1 + plan.ratios[0]) / 2)
-                : (Double(row) + 0.5) / Double(plan.rows)
-            Button {
+}
+
+private struct GroupStrip: View {
+    let desk: Desk
+    let group: DockGroup
+    let tab: Session
+    var body: some View {
+        HStack(spacing: 4) {
+            GeometryReader { viewport in
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 0) {
+                            ForEach(group.tabs, id: \.self) { id in
+                                if let item = desk.tabs[id: id] {
+                                    TabLabel(
+                                        desk: desk, tab: item, group: group,
+                                        tabLimit: min(235, max(80, viewport.size.width))
+                                    ).id(id)
+                                }
+                            }
+                            PaneMotion(tab: tab, kind: .strip)
+                                .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)
+                                .frame(height: DockLayout.stripHeight)
+                                .help(L("拖动当前标签，双击放大或还原", "Drag the current tab. Double-click to zoom or restore."))
+                        }
+                        .frame(minWidth: viewport.size.width, alignment: .leading)
+                    }
+                    .background(PaneSurface(canvas: desk.canvas, region: .group(group.id)))
+                    .onChange(of: group.active, initial: true) { _, id in proxy.scrollTo(id) }
+                }
+            }
+            Tool("plus", L("在此窗格新建本地终端", "New local shell here"), size: 22) {
+                desk.select(tab, focus: false)
                 desk.open()
-            } label: {
-                Label(L("新建终端", "New terminal"), systemImage: "plus")
-            }.buttonStyle(IceButton()).position(x: x * plan.size.width, y: y * plan.size.height)
+            }
+            Tool(
+                desk.paneZoom == nil ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left",
+                L("放大或还原面板", "Zoom or restore pane"), size: 22
+            ) { desk.togglePaneZoom(tab) }.padding(.trailing, 5)
         }
-    }
-    @ViewBuilder func fixedDividers(_ plan: PaneLayout) -> some View {
-        let w = plan.size.width
-        let h = plan.size.height
-        ZStack(alignment: .topLeading) {
-            ForEach(0..<plan.rows, id: \.self) { row in
-                let index = min(2, row + 1)
-                let top = plan.rows == 2 ? (row == 0 ? 0 : plan.ratios[0]) : Double(row) / Double(plan.rows)
-                let bottom = plan.rows == 2 ? (row == 0 ? plan.ratios[0] : 1) : Double(row + 1) / Double(plan.rows)
-                if plan.columns == 2 {
-                    DividerHandle(amount: ratioBinding(index, w), range: 0.15 * w...0.85 * w, vertical: true)
-                        .frame(height: (bottom - top) * h)
-                        .position(x: plan.ratios[index] * w, y: (top + bottom) * h / 2)
-                }
-            }
-            if plan.columns > 2 {
-                ForEach(1..<plan.columns, id: \.self) { column in
-                    Hairline(vertical: true).frame(height: h)
-                        .position(x: w * CGFloat(column) / CGFloat(plan.columns), y: h / 2)
-                }
-            }
-            if plan.rows == 2 {
-                DividerHandle(amount: ratioBinding(0, h), range: 0.15 * h...0.85 * h)
-                    .frame(width: w).position(x: w / 2, y: h * plan.ratios[0])
-            } else if plan.rows > 2 {
-                ForEach(1..<plan.rows, id: \.self) { row in
-                    Hairline().frame(width: w).position(x: w / 2, y: h * CGFloat(row) / CGFloat(plan.rows))
-                }
-            }
-        }.frame(width: w, height: h)
-    }
-    func ratioBinding(_ index: Int, _ size: CGFloat) -> Binding<CGFloat> {
-        Binding(
-            get: { desk.ratios[index] * size }, set: { desk.ratios[index] = Double(($0 / size).clamped(0.15...0.85)) })
+        .frame(height: DockLayout.stripHeight)
+        .background(Color.panel)
     }
 }
 
@@ -265,10 +280,13 @@ struct Pane: View {
     @ObservedObject var desk: Desk
     @ObservedObject var tab: Session
     var split: Bool
+    var group: DockGroup? = nil
     var body: some View {
         let active = desk.selected == tab.id
         VStack(spacing: 0) {
-            if split {
+            if let group {
+                GroupStrip(desk: desk, group: group, tab: tab)
+            } else if split {
                 HStack(spacing: 0) {
                     HStack(spacing: 7) {
                         if desk.paneZoom == nil {
@@ -295,9 +313,13 @@ struct Pane: View {
                     .background(active ? Color.selected : .panel)
             }
             if tab.hasTerminal {
-                ConsoleMount(session: tab).padding(.leading, 13).padding(.vertical, 10)
+                ConsoleMount(session: tab, desk: desk, groupID: group?.id, split: split)
+                    .padding(.leading, 13).padding(.vertical, 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background { TerminalBackdrop(store: desk.store) }.clipped()
+                    .background {
+                        Color.clear.contentShape(Rectangle()).onTapGesture { desk.select(tab) }
+                            .background { TerminalBackdrop(store: desk.store) }
+                    }.clipped()
             } else {
                 Spacer()
             }
@@ -315,7 +337,7 @@ struct Pane: View {
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottomTrailing) {
-                if split && desk.paneZoom == nil {
+                if group == nil && split && desk.paneZoom == nil {
                     Path { grip in
                         for offset in [5.0, 9.0] {
                             grip.move(to: CGPoint(x: offset, y: 14))

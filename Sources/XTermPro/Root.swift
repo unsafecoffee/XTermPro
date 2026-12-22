@@ -222,6 +222,38 @@ struct TabBar: View {
                     Color.muted
                 ).padding(.leading, 5)
                 Spacer()
+            } else if desk.showingDock, let dock = desk.dock {
+                let groups = dock.groups
+                Menu {
+                    ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+                        Section(L("窗格 \(index + 1)", "Pane \(index + 1)")) {
+                            ForEach(group.tabs, id: \.self) { id in
+                                if let tab = desk.tabs[id: id] {
+                                    Button {
+                                        desk.select(tab)
+                                    } label: {
+                                        if tab.id == desk.selected {
+                                            Label(tab.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(tab.label)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ForEach(desk.tabs.filter { !$0.hasTerminal }) { tab in
+                        Button(tab.label) { desk.select(tab) }
+                    }
+                } label: {
+                    Label(
+                        L(
+                            "\(groups.count) 个窗格 · \(desk.terminalIDs.count) 个标签",
+                            "\(groups.count) panes · \(desk.terminalIDs.count) tabs"), systemImage: "rectangle.3.group")
+                }
+                .menuStyle(.borderlessButton).fixedSize().foregroundStyle(Color.muted).padding(.leading, 6)
+                .help(L("切换到任意窗格中的标签", "Switch to a tab in any pane"))
+                Spacer(minLength: 0)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -232,28 +264,38 @@ struct TabBar: View {
                         }
                     }
                     .background(PaneSurface(canvas: desk.canvas, region: .tabStrip))
-                    .onChange(of: desk.selected) { _, id in if let id { proxy.scrollTo(id) } }
+                    .onChange(of: desk.selected, initial: true) { _, id in if let id { proxy.scrollTo(id) } }
                 }
             }
             Tool("plus", L("新建本地终端", "New local shell")) { desk.open() }
             if desk.section == .terminal {
+                if !desk.paneHistory.isEmpty {
+                    Tool("arrow.uturn.backward", L("撤销上次布局调整", "Undo layout change")) { desk.undoPaneChange() }
+                }
                 if desk.panes.count > 1 {
-                    if !desk.paneHistory.isEmpty {
-                        Tool("arrow.uturn.backward", L("撤销上次布局调整", "Undo layout change")) { desk.undoPaneChange() }
-                    }
-                    Toggle(L("自动停靠", "Auto-dock"), isOn: $desk.paneDocking)
-                        .toggleStyle(.switch).controlSize(.small).fixedSize().padding(.horizontal, 4)
-                        .foregroundStyle(desk.paneDocking ? Color.ice : Color.muted)
-                        .help(
-                            L(
-                                "靠边分屏，居中交换。按住 ⌥ 临时自由移动。",
-                                "Drop at an edge to split or in the center to swap. Hold Option to move freely."))
+                    Toggle(
+                        L("停靠分屏", "Docked panes"),
+                        isOn: Binding(
+                            get: { desk.dock != nil },
+                            set: { if $0 { desk.enableDocking() } else { desk.enableFreeLayout() } })
+                    )
+                    .toggleStyle(.switch).controlSize(.small).fixedSize().padding(.horizontal, 4)
+                    .foregroundStyle(desk.dock != nil ? Color.ice : Color.muted)
+                    .help(
+                        L(
+                            "开启后，拖动标签到边缘分屏或到中央合并。关闭后可自由摆放窗格。",
+                            "Drag tabs to edges to split or the center to join. Turn off for floating panes."))
                 }
                 Menu {
                     ForEach(SplitStyle.allCases) { style in Button(style.label) { desk.setLayout(style) } }
                     Divider()
+                    Button(L("停靠分屏", "Dock panes")) { desk.enableDocking() }
+                        .disabled(desk.paneFrames.isEmpty)
                     Button(L("自由布局", "Free layout")) { desk.enableFreeLayout() }
-                    Toggle(L("自动停靠", "Auto-dock"), isOn: $desk.paneDocking)
+                        .disabled(!desk.paneFrames.isEmpty)
+                    if !desk.paneFrames.isEmpty {
+                        Toggle(L("自由布局自动吸附", "Snap floating panes"), isOn: $desk.paneDocking)
+                    }
                     Button(L("撤销上次布局调整", "Undo layout change")) { desk.undoPaneChange() }
                         .disabled(desk.paneHistory.isEmpty)
                     Divider()
@@ -285,8 +327,11 @@ struct TabBar: View {
 struct TabLabel: View {
     @ObservedObject var desk: Desk
     @ObservedObject var tab: Session
+    var group: DockGroup? = nil
+    var tabLimit: CGFloat = 235
     @Local var hover = false
-    var active: Bool { desk.selected == tab.id }
+    var active: Bool { (group?.active ?? desk.selected) == tab.id }
+    var height: CGFloat { group == nil ? 41 : DockLayout.stripHeight }
     var body: some View {
         HStack(spacing: 7) {
             if desk.marked.contains(tab.id) {
@@ -305,18 +350,32 @@ struct TabLabel: View {
             if tab.unread && !active { Circle().fill(Color.hot).frame(width: 6, height: 6) }
             if !tab.pinned { Tool("xmark", L("关闭标签", "Close tab"), size: 18) { desk.close(tab) } }
         }
-        .padding(.horizontal, 12).frame(minWidth: 110, maxWidth: 235, minHeight: 41, maxHeight: 41)
+        .padding(.horizontal, group == nil ? 12 : 9)
+        .frame(
+            minWidth: group == nil ? 110 : min(94, tabLimit), maxWidth: tabLimit, minHeight: height,
+            maxHeight: height, alignment: .trailing
+        )
         .fixedSize(horizontal: true, vertical: false)
-        .background(active ? Color.canvas : hover ? .chip : .panel)
+        .background(
+            active
+                ? (group != nil && desk.selected == tab.id ? Color.selected : .canvas)
+                : hover ? .chip : .panel
+        )
         .foregroundStyle(active ? Color.ice : Color.muted)
-        .overlay(alignment: .top) { if active { Color.hex(tab.color).frame(height: 2) } }
+        .overlay(alignment: .top) {
+            if active { Color.hex(tab.color).opacity(desk.selected == tab.id ? 1 : 0.45).frame(height: 2) }
+        }
         .overlay(alignment: .trailing) { Hairline(vertical: true) }
         .contentShape(Rectangle()).onHover { hover = $0 }
         .contextMenu { commands }
-        .overlay { PaneMotion(tab: tab, kind: .tab) }
+        .overlay { PaneMotion(tab: tab, kind: .tab, owner: desk, groupID: group?.id) }
         .help(
             (tab.displayHost?.address ?? "zsh") + " · " + tab.state.label
-                + (tab.hasTerminal ? L(" · 双击复制标签，右键改名", " · Double-click to duplicate, right-click to rename") : ""))
+                + (tab.hasTerminal
+                    ? L(
+                        " · 双击复制，右键改名。拖到边缘分屏，拖到中央合并。",
+                        " · Double-click to duplicate, right-click to rename. Drag to an edge to split or the center to join."
+                    ) : ""))
     }
     @ViewBuilder var commands: some View {
         Button(L("重命名标签…", "Rename tab…")) { rename() }

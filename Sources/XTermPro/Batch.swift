@@ -150,6 +150,11 @@ extension Desk {
         }
     }
     func validated(interactive: Bool) -> [Session]? {
+        guard splitTargetsVisible else {
+            checkSplitTargets()
+            message(L("分屏中的目标已变化，请重新选择发送范围。", "Visible targets changed. Select the scope again."))
+            return nil
+        }
         let items = targetList
         guard !store.isLocked, !items.isEmpty, scope == .current || snapshot.valid(against: items.map(\.serial)) else {
             pauseSync(L("目标已改变", "Targets changed"))

@@ -46,7 +46,9 @@ struct WorkspaceList: View {
                                 Text(item.name).fontWeight(.semibold)
                                 Text(
                                     L("\(item.tabs.count) 个标签", "\(item.tabs.count) tabs") + "   ·   "
-                                        + (item.paneFrames == nil ? item.style.label : L("自由布局", "Free layout"))
+                                        + (item.dock != nil
+                                            ? L("停靠分屏", "Docked panes")
+                                            : item.paneFrames == nil ? item.style.label : L("自由布局", "Free layout"))
                                         + "   ·   " + (item.screen ?? "")
                                 ).font(.caption).foregroundStyle(Color.muted)
                                 Text(

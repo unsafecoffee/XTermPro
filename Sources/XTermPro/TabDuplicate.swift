@@ -184,7 +184,7 @@ extension Desk {
         copy.customName = source.customName
         copy.monitorOverride = source.monitorOverride
         copy.paused = source.paused
-        attach(copy)
+        attach(copy, beside: source)
         tabs.move(fromOffsets: IndexSet(integer: tabs.count - 1), toOffset: index + 1)
         section = .terminal
         select(copy)

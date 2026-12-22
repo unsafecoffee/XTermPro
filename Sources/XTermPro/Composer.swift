@@ -167,10 +167,9 @@ struct Composer: View {
                 return
             }
             desk.resetPanePositions()
-            desk.panes = targets.map(\.id)
-            desk.layout = .tiled
             desk.paneZoom = nil
             desk.selected = targets.first?.id
+            desk.arrangeDock(targets, style: .tiled)
         }
     }
     func keys(_ input: CodeInput, _ e: NSEvent) -> Bool {

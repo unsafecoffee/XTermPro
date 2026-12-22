@@ -6,6 +6,16 @@ struct PaneSnapshot {
     let layers: [UUID]
     let selected: UUID?
     let ids: [UUID]
+    let dock: DockTree?
+    let style: SplitStyle
+    let order: [UUID]
+    let zoom: UUID?
+}
+
+struct PanePreview: Equatable {
+    let frame: CGRect
+    let label: String
+    var divider = false
 }
 
 /// Only the terminal canvas observes pointer movement. A drag doesn't rewrite
@@ -13,7 +23,12 @@ struct PaneSnapshot {
 final class PaneCanvas: ObservableObject {
     weak var surface: NSView?
     weak var tabStrip: NSView?
-    @Published var preview: PaneLayout.Drop?
+    let groupStrips = NSMapTable<NSUUID, NSView>.strongToWeakObjects()
+    @Published var preview: PanePreview?
+
+    func present(_ hint: PanePreview?) {
+        if preview != hint { preview = hint }
+    }
 
     func position(_ screen: CGPoint) -> CGPoint? {
         guard let surface, let window = surface.window, surface.bounds.width > 0, surface.bounds.height > 0 else {
@@ -24,18 +39,38 @@ final class PaneCanvas: ObservableObject {
 }
 
 struct PaneSurface: NSViewRepresentable {
-    enum Region { case terminal, tabStrip }
+    enum Region {
+        case terminal, tabStrip
+        case group(UUID)
+    }
     let canvas: PaneCanvas
     var region: Region = .terminal
     final class Surface: NSView {
+        weak var owner: PaneCanvas?
+        var group: UUID?
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
     func makeNSView(context: Context) -> Surface { Surface() }
     func updateNSView(_ view: Surface, context: Context) {
+        view.owner = canvas
         switch region {
         case .terminal: canvas.surface = view
         case .tabStrip: canvas.tabStrip = view
+        case .group(let id):
+            view.group = id
+            canvas.groupStrips.setObject(view, forKey: id as NSUUID)
+        }
+    }
+    static func dismantleNSView(_ view: Surface, coordinator: ()) {
+        guard let canvas = view.owner else { return }
+        if canvas.tabStrip === view { canvas.tabStrip = nil }
+        if canvas.surface === view {
+            canvas.surface = nil
+            canvas.present(nil)
+        }
+        if let id = view.group, canvas.groupStrips.object(forKey: id as NSUUID) === view {
+            canvas.groupStrips.removeObject(forKey: id as NSUUID)
         }
     }
 }
@@ -45,9 +80,19 @@ extension Desk {
         panePlan(canvas.surface?.bounds.size ?? CGSize(width: 960, height: 600))
     }
     func panePlan(_ size: CGSize) -> PaneLayout {
-        PaneLayout(
+        var custom = paneFrames
+        if let dock, paneZoom == nil {
+            let plan = DockLayout(dock, size: size)
+            for item in plan.panes {
+                let r = item.frame
+                custom[item.group.active] = CGRect(
+                    x: r.minX / plan.bounds.width, y: r.minY / plan.bounds.height,
+                    width: r.width / plan.bounds.width, height: r.height / plan.bounds.height)
+            }
+        }
+        return PaneLayout(
             size: size, ids: visible.map(\.id), style: layout, ratios: ratios,
-            custom: paneFrames, stack: paneLayers, selected: selected)
+            custom: custom, stack: paneLayers, selected: selected)
     }
     /// Dragging the active tab out of single view exposes its neighbor. A
     /// freshly duplicated tab therefore splits against its original in one drag.
@@ -61,6 +106,8 @@ extension Desk {
         return PaneLayout(size: plan.size, ids: [neighbor.id], style: .single, ratios: [])
     }
     func resetPanePositions() {
+        dock = nil
+        freePanes = []
         paneFrames = [:]
         paneLayers = []
         paneHistory.removeAll()
@@ -74,20 +121,31 @@ extension Desk {
         let dy = 32 / plan.size.height
         let offset = origin.offsetBy(dx: origin.maxX + dx <= 1 ? dx : -dx, dy: origin.maxY + dy <= 1 ? dy : -dy)
         paneFrames[id] = plan.vacancies.first ?? PaneLayout.fit(offset, in: plan.size)
-        panes.append(id)
+        freePanes.append(id)
     }
     func togglePaneZoom(_ tab: Session) {
         guard !store.isLocked, panes.contains(tab.id) else { return }
         select(tab)
         paneZoom = paneZoom == tab.id ? nil : tab.id
+        checkSplitTargets()
     }
     func rememberPanePositions() {
-        paneHistory.append(PaneSnapshot(frames: paneFrames, layers: paneLayers, selected: selected, ids: panes))
+        paneHistory.append(
+            PaneSnapshot(
+                frames: paneFrames, layers: paneLayers, selected: selected, ids: freePanes, dock: dock, style: layout,
+                order: tabs.map(\.id), zoom: paneZoom))
         if paneHistory.count > 16 { paneHistory.removeFirst() }
     }
     func undoPaneChange() {
-        guard !store.isLocked, let previous = paneHistory.popLast(), previous.ids == panes else { return }
-        paneZoom = nil
+        guard !store.isLocked, let previous = paneHistory.popLast(),
+            Set(previous.order) == Set(tabs.map(\.id))
+        else { return }
+        let lookup = Dictionary(uniqueKeysWithValues: tabs.map { ($0.id, $0) })
+        tabs = previous.order.compactMap { lookup[$0] }
+        dock = previous.dock
+        layout = previous.style
+        freePanes = previous.ids
+        paneZoom = previous.zoom
         paneFrames = previous.frames
         paneLayers = previous.layers
         if let tab = tabs[id: previous.selected] { select(tab) }
@@ -102,6 +160,8 @@ extension Desk {
         guard paneFrames.isEmpty else { return }
         let plan = panePlan
         rememberPanePositions()
+        freePanes = panes
+        dock = nil
         paneFrames = plan.frames
         paneLayers = plan.layers
     }
@@ -118,14 +178,16 @@ extension Desk {
         if added {
             if source !== self {
                 source.detach(tab, stop: false)
-                attach(tab)
+                attach(tab, includeInDock: false)
             }
             paneHistory.removeAll()
-            panes = (plan.frames.count == 1 ? plan.layers : visible.map(\.id)) + [tab.id]
+            freePanes = (plan.frames.count == 1 ? plan.layers : visible.map(\.id)) + [tab.id]
             layout = .tiled
         } else {
             rememberPanePositions()
+            freePanes = panes
         }
+        dock = nil
         paneZoom = nil
         paneLayers = plan.layers.filter { $0 != tab.id } + [tab.id]
         paneFrames = plan.applying(drop)
@@ -136,7 +198,7 @@ extension Desk {
 /// Coordinates are tracked in screen points so the source view can move under
 /// the pointer, even when the destination is on a different display.
 final class PaneDrag {
-    enum Kind { case title, corner, tab }
+    enum Kind { case title, corner, tab, strip }
     private weak var tab: Session?
     private weak var source: Desk?
     private weak var destination: Desk?
@@ -147,6 +209,9 @@ final class PaneDrag {
     private let tabMotion: TabMotion?
     private var current: CGPoint
     private var pending: PaneLayout.Drop?
+    private var dockPlan: DockLayout?
+    private var intent: DockIntent?
+    private var dockDrop: DockLayout.Proposal?
     private var ended = false
 
     init?(tab: Session, kind: Kind, screen: CGPoint) {
@@ -204,11 +269,35 @@ final class PaneDrag {
         current = screen
         let dest = target(screen, tab: tab)
         if dest !== destination {
-            destination?.canvas.preview = nil
+            destination?.canvas.present(nil)
             destination = dest
+            dockPlan = nil
+            dockDrop = nil
+            intent = nil
         }
         pending = nil
         guard let dest, let point = dest.canvas.position(screen) else { return }
+        if kind != .corner, dest.paneFrames.isEmpty, let tree = dest.dockSource,
+            let size = dest.canvas.surface?.bounds.size
+        {
+            if dockPlan?.tree != tree || dockPlan?.bounds.size != size {
+                dockPlan = DockLayout(tree, size: size)
+                intent = nil
+                dockDrop = nil
+            }
+            let next = dockPlan?.intent(at: point, from: tab.id)
+            // A split that cannot fit falls back to joining the pane under
+            // the pointer. At the workspace edge this may change as we move.
+            if next != intent || (next != nil && dockDrop?.intent != next) {
+                intent = next
+                dockDrop = dockPlan?.proposal(at: point, from: tab.id)
+            }
+            dest.canvas.present(dockDrop.map { PanePreview(frame: $0.frame, label: $0.label) })
+            return
+        }
+        dockDrop = nil
+        dockPlan = nil
+        intent = nil
         let plan = dest.dropPlan(for: tab)
         let drop: PaneLayout.Drop
         if kind == .corner {
@@ -223,13 +312,13 @@ final class PaneDrag {
             drop = plan.drop(tab.id, at: cursor, proposed: proposed, dock: dock)
         }
         pending = drop
-        if dest.canvas.preview != drop { dest.canvas.preview = drop }
+        dest.canvas.present(PanePreview(frame: plan.points(drop.frame), label: drop.action.label))
     }
     func optionChanged(_ pressed: Bool) { update(current, option: pressed) }
     func cancel() {
         guard !ended else { return }
         tabMotion?.cancel()
-        destination?.canvas.preview = nil
+        destination?.canvas.present(nil)
         ended = true
     }
     @discardableResult func finish(_ screen: CGPoint, option: Bool) -> Bool {
@@ -242,6 +331,11 @@ final class PaneDrag {
         if let tabMotion, let target = tabMotion.target, let desk = target.desk {
             desk.moveTab(tab, relativeTo: target, after: tabMotion.after)
             if desk !== source { desk.window?.makeKeyAndOrderFront(nil) }
+            return true
+        }
+        if let destination, let dockDrop {
+            destination.commitDock(dockDrop.tree, from: tab)
+            if destination !== source { destination.window?.makeKeyAndOrderFront(nil) }
             return true
         }
         if let destination, let pending {
@@ -271,6 +365,8 @@ final class PaneDrag {
 struct PaneMotion: NSViewRepresentable {
     let tab: Session
     var kind = PaneDrag.Kind.title
+    var owner: Desk?
+    var groupID: UUID?
     func makeNSView(context: Context) -> PaneHandle {
         let handle = PaneHandle()
         handle.kind = kind
@@ -278,7 +374,16 @@ struct PaneMotion: NSViewRepresentable {
     }
     func updateNSView(_ view: PaneHandle, context: Context) {
         view.tab = tab
-        if kind == .tab { tab.tabHandle = view }
+        guard kind == .tab, let owner, tab.desk === owner else { return }
+        // An outgoing group must not overwrite the new strip's insertion handle.
+        if let groupID {
+            guard owner.showingDock, let group = owner.dock?.containing(tab.id), group.id == groupID,
+                owner.paneZoom == nil || owner.paneZoom == group.active
+            else { return }
+        } else if owner.showingDock {
+            return
+        }
+        tab.tabHandle = view
     }
     static func dismantleNSView(_ view: PaneHandle, coordinator: ()) {
         view.endTracking()
@@ -293,7 +398,7 @@ final class PaneHandle: NSView {
     var insertAfter: Bool? { didSet { needsDisplay = true } }
     private var origin: CGPoint?
     private var drag: PaneDrag?
-    private var monitor: Any?
+    private var monitor: DragMonitor?
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func draw(_ dirtyRect: NSRect) {
@@ -321,7 +426,7 @@ final class PaneHandle: NSView {
             } else {
                 addCursorRect(bounds, cursor: .crosshair)
             }
-        } else if kind == .title {
+        } else if kind == .title || kind == .strip {
             addCursorRect(bounds, cursor: tab?.desk?.paneZoom == nil ? .openHand : .arrow)
         }
     }
@@ -332,7 +437,7 @@ final class PaneHandle: NSView {
             if kind == .tab { desk.duplicate(tab) } else { desk.togglePaneZoom(tab) }
             return
         }
-        if kind != .tab { desk.select(tab) }
+        if kind == .title || kind == .corner { desk.select(tab) }
         origin = window.convertPoint(toScreen: event.locationInWindow)
     }
     override func mouseDragged(with event: NSEvent) {
@@ -340,19 +445,17 @@ final class PaneHandle: NSView {
         let point = window.convertPoint(toScreen: event.locationInWindow)
         if drag == nil {
             guard hypot(point.x - origin.x, point.y - origin.y) >= 4,
-                let drag = PaneDrag(tab: tab, kind: kind, screen: origin)
+                let drag = PaneDrag(tab: tab, kind: kind == .strip ? .tab : kind, screen: origin)
             else { return }
             self.drag = drag
             if kind != .corner { NSCursor.closedHand.set() }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] key in
-                guard let self else { return key }
-                if key.type == .keyDown && key.keyCode == 53 {
-                    self.endTracking()
-                    return nil
-                }
-                if key.type == .flagsChanged { self.drag?.optionChanged(key.modifierFlags.contains(.option)) }
-                return key
-            }
+            monitor = DragMonitor(
+                cancel: { [weak self] in self?.endTracking() },
+                release: { [weak self] point, option in
+                    self?.drag?.finish(point, option: option)
+                    self?.endTracking()
+                },
+                option: { [weak self] in self?.drag?.optionChanged($0) })
         }
         drag?.update(point, option: event.modifierFlags.contains(.option))
     }
@@ -361,12 +464,12 @@ final class PaneHandle: NSView {
         if let drag, let window {
             drag.finish(
                 window.convertPoint(toScreen: event.locationInWindow), option: event.modifierFlags.contains(.option))
-        } else if kind == .tab && origin != nil, let tab, let desk = tab.desk, !desk.store.isLocked {
+        } else if (kind == .tab || kind == .strip) && origin != nil, let tab, let desk = tab.desk, !desk.store.isLocked
+        {
             desk.select(tab)
         }
     }
     func endTracking() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         if let drag {
             drag.cancel()
@@ -375,5 +478,46 @@ final class PaneHandle: NSView {
         origin = nil
         drag = nil
     }
-    deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+}
+
+/// AppKit normally sends mouseUp to the initiating view. A disappearing view
+/// or a change of window may interrupt that path. The fallback runs after
+/// normal event dispatch, only if the exact same drag is still active.
+final class DragMonitor {
+    private var events: Any?
+    private var observer: NSObjectProtocol?
+
+    init(
+        cancel: @escaping () -> Void, release: @escaping (CGPoint, Bool) -> Void,
+        option: @escaping (Bool) -> Void = { _ in }
+    ) {
+        observer = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { _ in cancel() }
+        events = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .flagsChanged, .leftMouseUp, .leftMouseDown]
+        ) { [weak self] event in
+            switch event.type {
+            case .keyDown where event.keyCode == 53:
+                cancel()
+                return nil
+            case .leftMouseDown:
+                cancel()
+            case .leftMouseUp:
+                let end = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+                let pressed = event.modifierFlags.contains(.option)
+                DispatchQueue.main.async { [weak self] in
+                    if self != nil { release(end, pressed) }
+                }
+            case .flagsChanged:
+                option(event.modifierFlags.contains(.option))
+            default: break
+            }
+            return event
+        }
+    }
+    deinit {
+        if let events { NSEvent.removeMonitor(events) }
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
 }

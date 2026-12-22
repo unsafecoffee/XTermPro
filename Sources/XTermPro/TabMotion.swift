@@ -121,10 +121,25 @@ final class TabMotion {
         pointer = point
         var insertion: (handle: PaneHandle, after: Bool)?
         var next: PaneHandle?
-        if let desk, let strip = desk.canvas.tabStrip, let window = desk.window, strip.window === window {
-            let local = strip.convert(window.convertPoint(fromScreen: point), from: nil)
-            insertion = Self.insertion(at: local, in: strip, tabs: desk.tabs, from: tab)
-            next = Self.nextHiddenTab(at: local, in: strip, tabs: desk.tabs)
+        if let desk, let window = desk.window {
+            let windowPoint = window.convertPoint(fromScreen: point)
+            func check(_ strip: NSView?, _ members: @autoclosure () -> [Session]) -> Bool {
+                guard let strip, strip.window === window else { return false }
+                let local = strip.convert(windowPoint, from: nil)
+                guard strip.bounds.contains(local), !strip.isHiddenOrHasHiddenAncestor else { return false }
+                let tabs = members()
+                insertion = Self.insertion(at: local, in: strip, tabs: tabs, from: tab)
+                next = Self.nextHiddenTab(at: local, in: strip, tabs: tabs)
+                return true
+            }
+            if desk.showingDock, let dock = desk.dock {
+                for group in dock.groups {
+                    let strip = desk.canvas.groupStrips.object(forKey: group.id as NSUUID)
+                    if check(strip, group.tabs.compactMap { desk.tabs[id: $0] }) { break }
+                }
+            } else {
+                _ = check(desk.canvas.tabStrip, desk.tabs)
+            }
         }
         scheduleReveal(next, in: desk, from: tab)
         let hit = insertion?.handle

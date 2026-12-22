@@ -50,7 +50,9 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
     @Published var tabs: [Session] = []
     @Published var selected: UUID?
     @Published var layout = SplitStyle.single
-    @Published var panes: [UUID] = []
+    @Published var dock: DockTree?
+    @Published var freePanes: [UUID] = []
+    var panes: [UUID] { dock?.visible ?? freePanes }
     @Published var paneZoom: UUID?
     @Published var ratios: [Double] = [0.5, 0.5, 0.5]
     let canvas = PaneCanvas()
@@ -161,9 +163,13 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
         return true
     }
     private var sessionRefreshPending = false
-    func attach(_ tab: Session) {
+    func attach(_ tab: Session, beside source: Session? = nil, includeInDock: Bool = true) {
+        paneHistory.removeAll()
         tab.desk = self
         tabs.append(tab)
+        if includeInDock, let dock, tab.hasTerminal {
+            self.dock = dock.adding(tab.id, beside: source?.id ?? selected, after: source != nil)
+        }
         listeners[tab.id] = tab.objectWillChange.sink { [weak self] _ in
             guard let self, !self.sessionRefreshPending else { return }
             self.sessionRefreshPending = true
@@ -177,26 +183,32 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
         guard let i = tabs.firstIndex(where: { $0 === tab }) else { return }
         if stop { tab.shutdown() }
         listeners.removeValue(forKey: tab.id)
-        if panes.contains(tab.id) {
-            paneHistory.removeAll()
-            paneFrames[tab.id] = nil
-            paneLayers.removeAll { $0 == tab.id }
-        }
-        panes.removeAll { $0 == tab.id }
+        paneHistory.removeAll()
         marked.remove(tab.id)
-        if paneZoom == tab.id { paneZoom = nil }
-        let survivor = panes.first
-        if panes.count <= 1 {
-            panes = []
-            paneZoom = nil
-            layout = .single
-            resetPanePositions()
-        }
+        let survivor: UUID?
         tabs.remove(at: i)
+        if let dock {
+            survivor = removeDocked(tab.id, from: dock, moving: !stop)
+        } else {
+            if freePanes.contains(tab.id) {
+                paneFrames[tab.id] = nil
+                paneLayers.removeAll { $0 == tab.id }
+                freePanes.removeAll { $0 == tab.id }
+            }
+            if paneZoom == tab.id { paneZoom = nil }
+            survivor = paneLayers.last ?? freePanes.first
+            if freePanes.count <= 1 {
+                paneZoom = nil
+                layout = .single
+                resetPanePositions()
+            }
+        }
         if selected == tab.id {
-            selected = paneLayers.last ?? survivor ?? (tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)].id)
+            selected = survivor ?? (tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)].id)
+            if active?.hasTerminal == true { previousTerminal = selected }
             active?.view.focus()
         }
+        checkSplitTargets()
         if selected == nil || active?.hasTerminal == false, section == .terminal { activate(.terminal) }
         if !stop { pauseSync(L("窗口变化，已暂停同步", "Window changed. Sync stopped.")) }
         if tabs.isEmpty {
@@ -217,8 +229,9 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
         if approveClose([tab], closingTab: true) { detach(tab, stop: true) }
     }
     func closeOthers(_ tab: Session, after: Bool) {
-        guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
-        let list = Array(tabs.dropFirst(after ? index + 1 : 0)).filter { !$0.pinned && $0 !== tab }
+        let peers = tabPeers(for: tab)
+        guard let index = peers.firstIndex(where: { $0 === tab }) else { return }
+        let list = Array(peers.dropFirst(after ? index + 1 : 0)).filter { !$0.pinned && $0 !== tab }
         if approveClose(list) { for other in list { detach(other, stop: true) } }
     }
     func moveTab(_ tab: Session, relativeTo target: Session, after: Bool) {
@@ -226,6 +239,15 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
             source.tabs[id: tab.id] === tab, tabs[id: target.id] === target,
             !source.isClosing, !isClosing, !store.isLocked
         else { return }
+        if section == .terminal, let dock, tab.hasTerminal, let group = dock.containing(target.id),
+            let index = group.tabs.firstIndex(of: target.id)
+        {
+            let intent = DockIntent.join(group.id, slot: index + (after ? 1 : 0))
+            if let next = dock.moving(tab.id, to: intent) {
+                commitDock(next, from: tab, reorder: group.tabs.contains(tab.id))
+            }
+            return
+        }
         if source !== self {
             source.detach(tab, stop: false)
             attach(tab)
@@ -280,26 +302,20 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
     func select(_ tab: Session, focus: Bool = true) {
         guard tabs.contains(where: { $0 === tab }) else { return }
         let old = selected
-        if paneZoom != nil && paneZoom != tab.id { paneZoom = nil }
-        if !panes.isEmpty, !panes.contains(tab.id) {
-            paneHistory.removeAll()
-            if !paneFrames.isEmpty, tab.hasTerminal {
+        if let dock, tab.hasTerminal {
+            let group = dock.containing(tab.id)
+            if let zoom = paneZoom { paneZoom = group?.tabs.contains(zoom) == true ? tab.id : nil }
+            if group?.active != tab.id {
+                self.dock = dock.adding(tab.id, beside: old).selecting(tab.id)
+            }
+        } else if tab.hasTerminal {
+            if paneZoom != nil && paneZoom != tab.id { paneZoom = nil }
+            if !freePanes.isEmpty && !freePanes.contains(tab.id) {
+                paneHistory.removeAll()
                 addFloatingPane(tab.id)
-            } else if layout == .grid && panes.count < 4 && tab.hasTerminal {
-                panes.append(tab.id)
-            } else if let old, let i = panes.firstIndex(of: old), tab.hasTerminal {
-                panes[i] = tab.id
-            } else {
-                panes = []
-                layout = .single
             }
         }
-        if !tab.hasTerminal {
-            layout = .single
-            panes = []
-            paneZoom = nil
-            resetPanePositions()
-        } else if !paneFrames.isEmpty, paneLayers.last != tab.id {
+        if tab.hasTerminal, !paneFrames.isEmpty, paneLayers.last != tab.id {
             paneLayers.removeAll { $0 == tab.id }
             paneLayers.append(tab.id)
         }
@@ -316,6 +332,7 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
             if historyIndex != nil { historyIndex = nil }
             fileBrowser.rebind()
         }
+        checkSplitTargets()
         if focus && section == .terminal { tab.view.focus() }
     }
     @discardableResult
@@ -385,7 +402,8 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
         paneZoom = nil
         if style == .single {
             layout = style
-            panes = []
+            checkSplitTargets()
+            active?.view.focus()
             return
         }
         var available = tabs.filter(\.hasTerminal)
@@ -402,10 +420,10 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
         if let active, active.hasTerminal, !targets.contains(where: { $0 === active }) {
             targets[targets.count - 1] = active
         }
-        panes = targets.map(\.id)
-        layout = style
         ratios = [0.5, 0.5, 0.5]
         if !targets.contains(where: { $0.id == selected }), let first = targets.first { selected = first.id }
+        arrangeDock(targets, style: style)
+        checkSplitTargets()
         section = .terminal
         active?.view.focus()
     }
@@ -450,7 +468,8 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
             active: saved.firstIndex(where: { $0.id == selected }) ?? 0, screen: window?.screen?.localizedName,
             frame: window.map { NSStringFromRect($0.frame) },
             paneFrames: frames.count > 1 && frames.count == nodes.count ? frames : nil,
-            paneDocking: paneDocking ? true : nil)
+            paneDocking: paneDocking ? true : nil,
+            dock: dock?.saved(index: Dictionary(uniqueKeysWithValues: saved.enumerated().map { ($1.id, $0) })))
     }
     func restore(_ saved: Layout, connect: Bool) {
         resetBatch()
@@ -466,21 +485,28 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
             tab.color = item.color
             map[i] = tab.id
         }
-        panes = saved.panes.compactMap { map[$0] }.filter { tabs[id: $0]?.hasTerminal == true }
-        layout = panes.count > 1 ? saved.style : .single
-        if layout == .single { panes = [] }
+        let terminalMap = map.filter { tabs[id: $0.value]?.hasTerminal == true }
+        let visibleIDs = saved.panes.compactMap { terminalMap[$0] }
+        layout = visibleIDs.count > 1 ? saved.style : .single
         paneDocking = saved.paneDocking ?? false
-        if !panes.isEmpty, let positions = saved.paneFrames, positions.count == saved.panes.count,
+        ratios = saved.ratios.count == 3 ? saved.ratios.map { $0.clamped(0.15...0.85) } : [0.5, 0.5, 0.5]
+        if let records = saved.dock,
+            let tree = SavedDock.restore(records, count: saved.tabs.count, map: terminalMap)
+        {
+            restoreDock(tree, selected: map[saved.active])
+        } else if layout != .single, let positions = saved.paneFrames, positions.count == saved.panes.count,
             positions.allSatisfy(PaneLayout.valid)
         {
+            freePanes = visibleIDs
             var restored = [UUID: CGRect]()
             for (index, frame) in zip(saved.panes, positions) {
                 if let id = map[index], panes.contains(id) { restored[id] = frame }
             }
             paneFrames = restored
-            paneLayers = panes
+            paneLayers = freePanes
+        } else if layout != .single {
+            arrangeDock(visibleIDs.compactMap { tabs[id: $0] }, style: layout, preferred: map[saved.active])
         }
-        ratios = saved.ratios.count == 3 ? saved.ratios.map { $0.clamped(0.15...0.85) } : [0.5, 0.5, 0.5]
         if let active = map[saved.active] ?? map.keys.min().flatMap({ map[$0] }), let tab = tabs[id: active] {
             select(tab)
         }

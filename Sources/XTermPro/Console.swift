@@ -182,6 +182,7 @@ final class ConsoleView: LocalProcessTerminalView {
     }
     override func mouseDown(with event: NSEvent) {
         session?.activate(focus: false)
+        if let window, window.firstResponder !== self { window.makeFirstResponder(self) }
         super.mouseDown(with: event)
     }
     override func mouseUp(with event: NSEvent) {
@@ -284,7 +285,11 @@ final class ConsoleView: LocalProcessTerminalView {
     }
     func focus() {
         DispatchQueue.main.async { [weak self] in
-            guard let self, let win = self.window, win.attachedSheet == nil, !self.isHiddenOrHasHiddenAncestor else {
+            guard let self, let session = self.session, session.active, session.view === self,
+                let desk = session.desk, desk.section == .terminal, !desk.store.isLocked, desk.modal == nil,
+                let win = self.window, win.attachedSheet == nil, !self.isHiddenOrHasHiddenAncestor,
+                win.firstResponder !== self
+            else {
                 return
             }
             win.makeFirstResponder(self)
@@ -298,13 +303,33 @@ final class ConsoleView: LocalProcessTerminalView {
 }
 
 struct ConsoleMount: NSViewRepresentable {
-    var session: Session
+    let session: Session
+    let desk: Desk
+    let groupID: UUID?
+    let split: Bool
+
+    // SwiftUI can update an outgoing pane after updating the destination.
+    // Only the current owner may reparent a running terminal's native view.
+    private var ownsSession: Bool {
+        guard session.desk === desk, desk.section == .terminal, desk.tabs[id: session.id] === session,
+            desk.paneZoom == nil || desk.paneZoom == session.id
+        else { return false }
+        if let tree = desk.dock {
+            guard let live = tree.containing(session.id) else { return false }
+            return live.id == groupID && live.active == session.id
+        }
+        guard groupID == nil else { return false }
+        if split { return desk.freePanes.contains(session.id) }
+        return desk.freePanes.isEmpty && desk.selected == session.id
+    }
+
     func makeNSView(context: Context) -> NSView {
         let box = NSView(frame: session.view.frame)
         updateNSView(box, context: context)
         return box
     }
     func updateNSView(_ container: NSView, context: Context) {
+        guard ownsSession else { return }
         let view = session.view
         if view.superview !== container {
             container.subviews.forEach { $0.removeFromSuperview() }

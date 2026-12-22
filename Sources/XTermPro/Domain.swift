@@ -286,6 +286,7 @@ struct Layout: Codable, Identifiable, Equatable {
     // restore the ordinary split style when these optional fields are absent.
     var paneFrames: [CGRect]?
     var paneDocking: Bool?
+    var dock: [SavedDock]?
 }
 enum TunnelKind: String, CaseIterable, Identifiable, Codable {
     case local = "L"
@@ -443,6 +444,7 @@ struct Library: Codable, Equatable {
                 work.tabs.isEmpty ? work.active == 0 : work.tabs.indices.contains(work.active),
                 work.panes.count == Set(work.panes).count, work.panes.allSatisfy(work.tabs.indices.contains),
                 work.paneFrames.map({ $0.count == work.panes.count && $0.allSatisfy(PaneLayout.valid) }) ?? true,
+                work.dock.map({ work.paneFrames == nil && SavedDock.valid($0, count: work.tabs.count) }) ?? true,
                 work.ratios.isEmpty
                     || (work.ratios.count == 3 && work.ratios.allSatisfy({ $0.isFinite && (0...1).contains($0) }))
             else { throw fail }

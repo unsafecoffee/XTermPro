@@ -35,7 +35,7 @@ XTerm Pro requires **macOS 14 or later**. Both downloads support Apple Silicon a
 | Manage a server library | Use folders, tags, favorites and shared credentials. Search with `⇧⌘F` or press `⌘L` for a temporary connection to `user@host:22`. |
 | Reconnect with a saved password | For saved SSH and SFTP sessions with an individual login, the standard password prompt preselects **Remember password**. After a successful login, the app encrypts the password on this Mac. Change the default under **Settings → Connections**. |
 | Open a second shell here | Double-click the top tab to open an independent shell in the same directory. SSH tabs reuse the authenticated connection and can outlive the original tab. |
-| Arrange terminals | Press `⌘D`, then drag pane titles to move and bottom-right corners to resize. Overlap panes, enable auto-docking or save the layout as a workspace. |
+| Split panes and group tabs | Drop a tab at an edge to split, or in the center to join a group. Drag dividers to resize. Neighbors fill the space when a pane closes. Free layout is also available. |
 | Send commands | Open the composer with `⌘E` and check the selected hosts. Choose **Run as jobs** for per-host output, exit codes and elapsed time. Each job starts in the login user's default directory. |
 | Transfer files | Drop files onto an SSH terminal. If the shell reports its directory using OSC 7, the upload dialog suggests that path. Otherwise select the destination manually. Press `⌘U` for file management and remote editing. |
 | Monitor systems | Enable Linux metrics and alerts per session, inspect logs and recordings, or configure tunnels and encrypted backups. |

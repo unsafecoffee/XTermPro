@@ -77,23 +77,30 @@ Keepalive and reconnect have separate settings. Keepalive defaults to 30 seconds
 
 ## Tabs and layouts
 
-Open two tabs. Press `⌘D` for side by side, `⇧⌘D` for stacked panes and `⇧⌘0` for a single pane. Use the layout menu for a grid or tiling. Drag a separator to resize, or double-click a pane title to maximize and restore it.
+Press `⌘D` for side by side, `⇧⌘D` for stacked panes or `⇧⌘0` for one pane. You can also drag a tab directly. Docking is the default. A blue preview shows the result before you release the mouse.
+
+- **Split.** Drop a tab near the left, right, top or bottom edge of a terminal. Move to the outside edge of the workspace to span multiple panes.
+- **Group tabs.** Drop a tab in another pane's center or tab strip. Each group has its own active tab. The pane count at the top opens a menu of all tabs.
+- **Resize.** Drag a divider and release to resize. Double-click it to balance the two sides. Double-click empty space on a tab strip or use its zoom button to maximize or restore the pane. Drag the empty space to move its active tab.
+- **Close.** Click × to close a tab. Its group shows another tab if available. When the last tab leaves, a neighbor takes the space. A single remaining group expands to fill the workspace.
+
+To keep a log above two terminals, drag the log tab to the top edge, then drag one of the bottom tabs to the right edge of the bottom pane. With three terminals, **Split → Tile all** creates the same arrangement.
+
+Press `Esc` to cancel a drag. Use the undo arrow to reverse a layout change within the window. Drag a tab to another window or out of the window to carry its live session and scrollback with it. Undoing a layout change cannot reopen a closed session.
 
 ### Arrange panes freely
 
-Drag the six dots or the pane title to place it anywhere on the canvas. Panes can overlap or leave empty space. Drag a bottom-right corner to resize. Click a pane or select its tab to bring it forward. Drag a title into another terminal window or out of the window to create a separate one.
-
-With **Auto-dock** on, drop near an edge of another pane to split it or in the center to swap positions. Hold `⌥` to move freely. Press `Esc` during a drag to cancel. Use the undo arrow after a move or choose a preset from **Split**.
+Turn off **Docked panes** or select **Split → Free layout**. Drag a pane title to move it or the bottom-right grip to resize it. Panes can overlap or leave gaps. Enable **Snap floating panes** to split at an edge or swap in the center. Hold `⌥` to suspend snapping. Enabling docking again tiles the visible panes.
 
 ### Open another shell in the same directory
 
-Double-click a **top tab**. A new tab opens on its right. For example, after `cd /var/log` in the original tab, run `pwd` in the new one to see `/var/log`. Each shell can change directories and run commands independently. The new tab keeps the name, color and text size. Running programs stay in the original shell and commands are never replayed.
+Double-click a **tab label**. A new tab opens on its right. For example, after `cd /var/log` in the original tab, run `pwd` in the new one to see `/var/log`. Each shell can change directories and run commands independently. The new tab keeps the name, color and text size. Running programs stay in the original shell and commands are never replayed.
 
 Local tabs launch another zsh. SSH tabs reuse the authenticated connection without saving or re-entering a password. Closing either tab leaves the other running. Losing the connection affects all tabs sharing it. Right-click and choose **Open separate connection** for an independent login.
 
 The server must allow additional SSH channels. XTerm Pro uses the shell's directory report or tries a separate directory query on Linux. If the path remains unknown, return to an idle prompt on the original host and confirm the directory query. Canceling the query or losing access to that directory will never silently open the home folder. Nested logins, elevated shells and containers cannot be duplicated.
 
-Drag a tab along the tab bar. A blue line marks the insertion point. Drop it in the empty space to the right of the last tab to move it to the end. If the tabs overflow, pause at either edge while dragging to reveal hidden tabs one by one. Press `Esc` to cancel. Reordering tabs in the same window keeps the active session and pane layout unchanged.
+Drag a tab along the tab bar. A blue line marks the insertion point. Drop it in the empty space to the right of the last tab to move it to the end. If the tabs overflow, pause at either edge while dragging to reveal hidden tabs one by one. Press `Esc` to cancel. Reordering tabs within one group keeps the active session and pane layout unchanged.
 
 When closing an active tab, select **Remember this choice** and click **Disconnect & close** to skip future single-tab prompts on this Mac. Click **Cancel** or press `Esc` to keep the session open and leave the preference unchanged. To restore the prompt, turn on **Settings → General → Confirm before closing a single tab** and click **Done**. Closing a group, closing a window and quitting the app still follow **Confirm before closing active sessions**.
 
@@ -111,7 +118,7 @@ Review multi-line pastes before sending. Inserting multiple lines without execut
 
 ### Workspaces
 
-Use Session → Workspaces to save tabs, relative pane positions and sizes, stacking order and auto-docking. Startup can show the home page, a local shell, restored tabs or restored connections. Restoring a layout does not resume remote processes, temporary shell state or synchronized typing.
+Use Session → Workspaces to save the layout. Docked layouts remember tab order, selection in each pane and divider ratios. Free layouts remember relative positions, sizes, stacking order and snapping. Startup can show the home page, a local shell, restored tabs or restored connections. Restoring a layout does not resume remote processes, temporary shell state or synchronized typing.
 
 ## Broadcast and jobs
 
