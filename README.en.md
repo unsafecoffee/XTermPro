@@ -32,7 +32,7 @@ XTerm Pro requires **macOS 14 or later**. Both downloads support Apple Silicon a
 
 | Task | How it works |
 | --- | --- |
-| Manage a server library | Use folders, tags, favorites and shared credentials. Search with `⇧⌘F` or press `⌘L` for a temporary connection to `user@host:22`. |
+| Manage a server library | Organize sessions with folders, tags and favorites. Optionally select a shared login by IP or at connection time. Search with `⇧⌘F` or press `⌘L` for a temporary connection to `user@host:22`. |
 | Reconnect with a saved password | For saved SSH and SFTP sessions with an individual login, the standard password prompt preselects **Remember password**. After a successful login, the app encrypts the password on this Mac. Change the default under **Settings → Connections**. |
 | Open a second shell here | Double-click the top tab to open an independent shell in the same directory. SSH tabs reuse the authenticated connection and can outlive the original tab. |
 | Split panes and group tabs | Drop a tab at an edge to split, or in the center to join a group. Drag dividers to resize. Neighbors fill the space when a pane closes. Free layout is also available. |

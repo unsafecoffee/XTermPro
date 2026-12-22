@@ -1,4 +1,4 @@
-XTerm Pro   1.0.15
+XTerm Pro   1.0.16
 macOS 14 及以上  ·  Apple Silicon 与 Intel
 
 安装与启动

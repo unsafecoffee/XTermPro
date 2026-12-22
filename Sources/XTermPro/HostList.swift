@@ -164,9 +164,8 @@ extension Desk {
         var item = original ?? Host()
         if original == nil {
             item.folder = folder ?? suggestedFolder
-            item.credential = library.defaultCredential
         }
-        show(HostEditor(desk: self, store: store, item: item))
+        show(HostEditor(desk: self, store: store, item: item, suggestLogin: original == nil))
     }
     func editFolder(_ folder: Folder? = nil, parent: UUID? = nil) {
         guard

@@ -6,7 +6,8 @@ struct LoginPrompt {
     let host: Host
     let message: String
     let confirmation: Bool
-    let isPassword: Bool
+    let passwordUser: String?
+    var isPassword: Bool { passwordUser != nil }
     let acceptsStoredSecret: Bool
 
     init(host: Host, kind: String, text: String) {
@@ -14,24 +15,30 @@ struct LoginPrompt {
         message = text.clean
         confirmation = kind == "confirm" || text.contains("(yes/no")
         let secret = !confirmation && kind.isEmpty
-        isPassword =
-            secret && host.transport.usesSSH && [.password, .automatic].contains(host.login.method)
-            && Self.passwordPrompt(message, user: host.login.user)
+        passwordUser = secret && host.transport.usesSSH && [.password, .automatic].contains(host.login.method)
+            ? Self.passwordPrompt(message, host: host) : nil
         acceptsStoredSecret =
-            isPassword
+            passwordUser != nil
             || (secret && host.login.method == .key && text.hasPrefix("Enter passphrase for key "))
     }
 
-    private static func passwordPrompt(_ message: String, user: String) -> Bool {
+    private static func passwordPrompt(_ message: String, host: Host) -> String? {
         // Only the standard OpenSSH user@host prompt is eligible. In particular,
         // never treat an arbitrary keyboard-interactive challenge as a password.
         let suffix = "'s password:"
-        guard message.hasSuffix(suffix), message.isLine else { return false }
+        guard message.hasSuffix(suffix), message.isLine else { return nil }
         let address = message.dropLast(suffix.count)
         guard let at = address.lastIndex(of: "@"), !address.contains(where: \.isWhitespace),
             at != address.startIndex, address.index(after: at) != address.endIndex
-        else { return false }
-        return user.isEmpty || address[..<at] == user
+        else { return nil }
+        let user = String(address[..<at])
+        guard host.login.user.isEmpty || user == host.login.user else { return nil }
+        if let ip = CredentialNetwork.address(host.host) {
+            // OpenSSH configuration can redirect even a literal Host. Never reuse a password for a different IP.
+            let destination = String(address[address.index(after: at)...])
+            guard CredentialNetwork.address(destination) == ip else { return nil }
+        }
+        return user
     }
 }
 struct LoginReply {

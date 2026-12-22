@@ -94,9 +94,16 @@ struct TopBar: View {
                 TextField(L("快速连接   用户名@主机:端口", "Quick connect   user@host:port"), text: $desk.quick)
                     .focused($quick).textFieldStyle(.plain).font(.system(size: 13))
                     .onSubmit { desk.connectQuick() }.onExitCommand {
+                        desk.quickLogin = .automatic
                         quick = false
                         desk.active?.view.focus()
                     }
+                    .onChange(of: desk.quick) { _, text in
+                        if text.isEmpty { desk.quickLogin = .automatic }
+                    }
+                if !store.data.credentials.isEmpty {
+                    QuickLoginMenu(input: desk.quick, library: store.data, choice: $desk.quickLogin) { quick = true }
+                }
                 Tool("return", L("连接", "Connect"), size: 22) { desk.connectQuick() }.disabled(desk.quick.clean.isEmpty)
             }.padding(.horizontal, 11).frame(minWidth: 132, maxWidth: 480, minHeight: 33)
                 .background(Color.canvas, in: RoundedRectangle(cornerRadius: 8))

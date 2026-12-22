@@ -223,6 +223,13 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
         current?.active?.view.focus()
     }
     func changed(_ previous: Library, _ next: Library) {
+        if previous.credentials != next.credentials {
+            for desk in windows {
+                if case .shared(let id) = desk.quickLogin, previous.credentials[id: id] != next.credentials[id: id] {
+                    desk.quickLogin = .automatic
+                }
+            }
+        }
         let p = next.preferences
         let old = previous.preferences
         journal.prefs = p
@@ -302,6 +309,7 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
         }
         for desk in windows {
             desk.modal = nil
+            desk.quickLogin = .automatic
             desk.resetBatch()
             desk.window?.makeFirstResponder(nil)
             if !store.prefs.enabled("lockKeep") { for tab in desk.tabs { tab.shutdown() } }

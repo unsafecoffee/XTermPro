@@ -331,11 +331,13 @@ enum Dialog {
         a.addButton(withTitle: L("取消", "Cancel"))
         return (a, input)
     }
-    static func prompt(_ request: LoginPrompt, target: LoginPasswordTarget?, prefs: Preferences) -> LoginReply? {
+    static func prompt(
+        _ request: LoginPrompt, target: LoginPasswordTarget?, store: Catalog, allowSwitch: Bool
+    ) -> PasswordAction? {
         if request.confirmation {
             return confirm(
                 L("核对主机指纹", "Verify host fingerprint") + " · " + request.host.title, request.message,
-                L("信任并继续", "Trust & connect"), destructive: false) ? LoginReply(value: "yes") : nil
+                L("信任并继续", "Trust & connect"), destructive: false) ? .reply(LoginReply(value: "yes")) : nil
         }
         let (alert, field) = inputPanel(
             L("身份验证", "Authentication") + " · " + request.host.address, detail: request.message, secret: true)
@@ -349,12 +351,39 @@ enum Dialog {
             } else {
                 checkbox?.title = L("记住密码", "Remember password")
             }
-            checkbox?.state = target.checkedByDefault(prefs) ? .on : .off
+            checkbox?.state = target.checkedByDefault(store.prefs) ? .on : .off
+        }
+        return runPasswordPanel(alert, field, store: store, user: request.passwordUser,
+                                linked: request.host.credential, allowSwitch: allowSwitch)
+    }
+
+    static func ftpPassword(_ host: Host, store: Catalog) -> String? {
+        let (alert, field) = inputPanel(
+            "FTP · " + host.address, detail: L("请输入密码", "Enter password"), secret: true)
+        guard case .reply(let reply) = runPasswordPanel(
+            alert, field, store: store, user: host.login.user, linked: host.credential, allowSwitch: false)
+        else { return nil }
+        return reply.value
+    }
+
+    private static func runPasswordPanel(
+        _ alert: NSAlert, _ field: NSTextField, store: Catalog, user: String?, linked: UUID?, allowSwitch: Bool
+    ) -> PasswordAction? {
+        if let user {
+            let choices = store.passwordChoices(user: user, linked: linked, allowSwitch: allowSwitch)
+            if !choices.isEmpty {
+                alert.accessoryView = nil
+                alert.accessoryView = PasswordChoiceView(alert: alert, field: field, user: user, choices: choices)
+                alert.window.initialFirstResponder = field
+            }
         }
         defer { field.stringValue = "" }
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        return LoginReply(
-            value: field.stringValue, remember: alert.showsSuppressionButton && alert.suppressionButton?.state == .on)
+        guard alert.runModal() == .alertFirstButtonReturn, !store.isLocked else { return nil }
+        if let choice = (alert.accessoryView as? PasswordChoiceView)?.selected, let user {
+            return store.passwordAction(choice, user: user, linked: linked, allowSwitch: allowSwitch)
+        }
+        return .reply(LoginReply(
+            value: field.stringValue, remember: alert.showsSuppressionButton && alert.suppressionButton?.state == .on))
     }
     static func files(folders: Bool = false, multiple: Bool = false, either: Bool = false, at: URL? = nil) -> [URL] {
         let panel = NSOpenPanel()

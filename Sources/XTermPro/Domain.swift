@@ -107,6 +107,8 @@ struct Credential: Codable, Identifiable, Equatable {
     var id = UUID()
     var name = ""
     var login = Login()
+    // Missing on older libraries and backups.
+    var networks: [CredentialNetwork]?
 }
 struct Folder: Codable, Identifiable, Equatable {
     var id = UUID()
@@ -430,7 +432,13 @@ struct Library: Codable, Equatable {
             }
         }
         for item in hosts { try item.validate(allowMissingKey: true) }
-        for ref in credentials { try ref.login.validate(allowMissingKey: true) }
+        var networks = Set<CredentialNetwork>()
+        for ref in credentials {
+            try ref.login.validate(allowMissingKey: true)
+            for range in ref.networks ?? [] where !networks.insert(range).inserted {
+                throw Failure(L("网段重复，请只指定一套凭据", "Assign a network to just one credential") + " · " + range.description)
+            }
+        }
         for tunnel in tunnels { try tunnel.validate() }
         guard Set(recents).count == recents.count,
             bookmarks.values.allSatisfy({ paths in

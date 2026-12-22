@@ -133,8 +133,9 @@ final class Session: ObservableObject, Identifiable, TerminalViewDelegate {
                 + "\u{1b}[0m\r\n")
     }
     func start(
-        reset: Bool = true, localDirectory: String? = nil,
-        makeMaster: (Identity, Preferences) throws -> SSHMaster = { try SSHMaster(identity: $0, preferences: $1) }
+        reset: Bool = true, localDirectory: String? = nil, oneTime: Credential? = nil,
+        ask: @escaping (LoginPrompt, LoginPasswordTarget?, Catalog, Bool) -> PasswordAction? = Dialog.prompt,
+        makeMaster: @escaping (Identity, Preferences) throws -> SSHMaster = { try SSHMaster(identity: $0, preferences: $1) }
     ) {
         guard let desk, !desk.studio.store.isLocked else { return }
         reconnect?.cancel()
@@ -162,11 +163,13 @@ final class Session: ObservableObject, Identifiable, TerminalViewDelegate {
         queryID = nil
         cwdUnverified = false
         resolved = nil
-        if let host { resolved = try? desk.library.resolved(host) }
+        var attempt = host
+        if let oneTime { attempt?.credential = oneTime.id }
+        if let attempt { resolved = try? desk.library.resolved(attempt) }
         stream = LogStream(desk.studio.journal, resolved ?? host, id: token)
         stream?.active = !paused
         configure()
-        guard let host else {
+        guard let host = attempt else {
             #if XTP_TEST_RESOURCES
                 startTerminal(path: "/bin/zsh", args: ["-f"], cwd: localDirectory ?? desk.store.root.path)
             #else
@@ -200,7 +203,7 @@ final class Session: ObservableObject, Identifiable, TerminalViewDelegate {
             }
             let typed =
                 identity.password
-                ?? Dialog.input("FTP · " + identity.host.address, detail: L("请输入密码", "Enter password"), secret: true)
+                ?? Dialog.ftpPassword(identity.host, store: desk.store)
             guard let typed else {
                 shutdown()
                 return
@@ -230,6 +233,7 @@ final class Session: ObservableObject, Identifiable, TerminalViewDelegate {
         do {
             let master = try makeMaster(identity, prefs)
             let passwordTarget = LoginPasswordTarget(identity, in: desk.library)
+            let switchTo = Guarded<Credential?>(nil)
             link = SessionLink(master)
             link?.join(self)
             master.onAuth = { [weak self] asking in
@@ -246,9 +250,17 @@ final class Session: ObservableObject, Identifiable, TerminalViewDelegate {
                     guard let self, self.generation == token, let store = self.desk?.store, !store.isLocked else {
                         return nil
                     }
-                    let reply = Dialog.prompt(prompt, target: passwordTarget, prefs: store.prefs)
+                    let canSwitch = self.pendingTransfer == nil && self.pendingTunnel == nil
+                    let action = ask(prompt, passwordTarget, store, canSwitch)
                     guard self.generation == token, !store.isLocked else { return nil }
-                    return reply
+                    switch action {
+                    case .reply(let reply): return reply
+                    case .reconnect(let ref):
+                        // The SSH user is fixed before the password prompt. Cancel this attempt first.
+                        switchTo.with { $0 = ref }
+                        return nil
+                    case nil: return nil
+                    }
                 }
             }
             desk.studio.connections.addOperation { [weak self, weak master] in
@@ -272,7 +284,16 @@ final class Session: ObservableObject, Identifiable, TerminalViewDelegate {
                             self.state = .online
                             self.didConnect()
                         }
-                    case .failure(let err): self.failed(err, token)
+                    case .failure(let err):
+                        if err is CancellationError, let choice = switchTo.snapshot, let store = self.desk?.store,
+                            !store.isLocked, self.pendingTransfer == nil, self.pendingTunnel == nil,
+                            store.data.credentials[id: choice.id] == choice, store.secrets[choice.id] != nil,
+                            let current = self.host, (store.data.hosts[id: current.id] ?? current) == current
+                        {
+                            self.start(oneTime: choice, ask: ask, makeMaster: makeMaster)
+                        } else {
+                            self.failed(err, token)
+                        }
                     }
                 }
             }
@@ -355,7 +376,8 @@ final class Session: ObservableObject, Identifiable, TerminalViewDelegate {
         let cancelled = error is CancellationError
         problem = cancelled ? L("操作已取消", "Cancelled") : error.localizedDescription
         // Losing a shared link must not trigger a separate login dialog per duplicate.
-        let mayRetry = !sharedShell && (error as? SSHFailure)?.retryable == true
+        let mayRetry = !sharedShell && resolved?.credential == host?.credential
+            && (error as? SSHFailure)?.retryable == true
         stream?.record("errors", problem)
         shutdown()
         state = cancelled ? .offline : .failed

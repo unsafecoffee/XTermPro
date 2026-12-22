@@ -75,6 +75,7 @@ struct HostEditor: View {
     let desk: Desk
     @ObservedObject var store: Catalog
     @Local var item: Host
+    @Local var suggestLogin = false
     @Local var password = ""
     @Local var page = 0
     @Local var manage = false
@@ -83,7 +84,20 @@ struct HostEditor: View {
     @Environment(\.dismiss) var dismiss
     var original: Host? { store.data.hosts[id: item.id] }
     var saved: Bool { store.secrets[item.id] != nil }
-    var ref: Credential? { store.data.credentials[id: item.credential] }
+    // Follow the address only in a fresh form. A manual selection, including "Individual", wins.
+    var credentialID: UUID? {
+        guard suggestLogin else { return item.credential }
+        guard item.login == Login(), password.isEmpty else { return nil }
+        return store.data.suggestedCredential(for: item)?.id
+    }
+    var showCredentials: Bool { !store.data.credentials.isEmpty || item.credential != nil }
+    var credentialBinding: Binding<UUID?> {
+        Binding(get: { credentialID }, set: { id in
+            suggestLogin = false
+            item.credential = id
+        })
+    }
+    var ref: Credential? { store.data.credentials[id: credentialID] }
     var pages: [String] {
         [
             L("基本信息", "General"), L("认证与重连", "Connection"), L("终端", "Terminal"), L("日志与监控", "Logs & metrics"),
@@ -145,7 +159,9 @@ struct HostEditor: View {
             EditField(L("端口", "Port"), $item.port, String(item.transport.defaultPort)).frame(width: 116)
         }
         HStack(spacing: 15) {
-            FieldBox(L("凭据", "Credentials")) { IdentityPicker(library: store.data, id: $item.credential) }
+            if showCredentials {
+                FieldBox(L("凭据", "Credentials")) { IdentityPicker(library: store.data, id: credentialBinding) }
+            }
             Button {
                 page = 1
             } label: {
@@ -159,7 +175,7 @@ struct HostEditor: View {
                 }
             }.buttonStyle(.plain)
         }
-        if item.credential == nil {
+        if credentialID == nil {
             EditField(
                 L("用户名", "Username"), $item.login.user, L("密码与私钥可在「认证与重连」设置", "Set passwords and keys in Connection"))
         } else if let ref {
@@ -188,12 +204,14 @@ struct HostEditor: View {
         }
     }
     @ViewBuilder var connection: some View {
-        FieldBox(L("账号来源", "Identity")) { IdentityPicker(library: store.data, id: $item.credential) }
+        if showCredentials {
+            FieldBox(L("账号来源", "Identity")) { IdentityPicker(library: store.data, id: credentialBinding) }
+        }
         if let ref {
             Hint(
                 ref.name + " · " + ref.login.user + " · " + ref.login.method.label + "\n"
                     + L("修改公共凭据会影响所有引用它的会话。", "Changes to this identity affect every linked session."), warning: true)
-        } else if item.credential == nil {
+        } else if credentialID == nil {
             LoginFields(login: $item.login, password: $password, saved: saved, ssh: item.transport.usesSSH)
         }
         if item.transport.usesSSH {
@@ -336,6 +354,8 @@ struct HostEditor: View {
         }
     }
     func commit(_ connect: Bool) {
+        var item = self.item
+        item.credential = credentialID
         item.normalize()
         if item.transport.usesSSH && [.challenge, .agent].contains(item.login.method) { item.login.remember = false }
         if item.login.method != .key { item.login.keyPath = "" }

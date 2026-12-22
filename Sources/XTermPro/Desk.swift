@@ -44,6 +44,7 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
     // Typing in the host search field must not invalidate every terminal pane.
     let hostSearch = HostSearch()
     @Published var quick = ""
+    @Published var quickLogin = QuickLogin.automatic
     @Published var sideSelection = Set<UUID>()
     var anchor: UUID?
     @Published var folded = Set<UUID>()
@@ -365,14 +366,15 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
     }
     func connectQuick() {
         do {
-            var item = try Host.quick(quick)
-            if item.login.user.isEmpty, let id = library.defaultCredential, let cred = library.credentials[id: id] {
-                let pick = Dialog.pick(
+            let item = try quickLogin.prepare(quick, in: library) { target, credential in
+                let choice = Dialog.pick(
                     L("快速连接", "Quick connect"),
-                    L("使用默认凭据登录 ", "Use the default identity on ") + item.host + "?\n\(cred.name) · \(cred.login.user)",
-                    [L("手动登录", "Manual login"), L("使用默认凭据", "Use default"), L("取消", "Cancel")])
-                if pick == 1 { item.credential = id } else if pick != 0 { return }
+                    target.address + "\n" + credential.name + " · " + (credential.login.user.nilIfEmpty ?? "OpenSSH"),
+                    [L("使用默认凭据", "Use default"), L("独立登录", "Individual login"), L("取消", "Cancel")])
+                return choice == 0 ? true : (choice == 1 ? false : nil)
             }
+            guard let item, !store.isLocked else { return }
+            quickLogin = .automatic
             quick = ""
             open(item)
         } catch { message(error.localizedDescription) }

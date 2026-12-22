@@ -46,7 +46,16 @@ Press `⌘L` for a temporary SSH session. Enter a host, `user@host`, `host:port`
 
 ### Reuse one login
 
-Choose Session → Shared credentials. Create an entry, enable Remember password if desired, and make it the default for new sessions. Check the selected account before connecting. Updates are used on the next login.
+Shared credentials are optional. You can always sign in individually. If you have no shared credentials, Quick Connect and the password dialog show no credential menu.
+
+To reuse an account, choose **Session → Shared credentials**. To avoid typing its password again, enable **Remember password**, enter the password and save. **Saved password** confirms storage. The linked count refers to saved sessions that reference this account.
+
+- **Set default** preselects a credential for new SSH and SFTP sessions. Existing sessions keep their settings. Edit a saved session to link it. Future password changes apply to linked sessions on their next login.
+- In **Quick Connect** (`⌘L`), enter `192.0.2.10` or `root@192.0.2.10:22`. An explicit username can match the default. A different username takes precedence. Confirm the destination before using a global default. Use the key menu to select a credential for this connection or choose **Individual login**.
+- To limit automatic selection to trusted IP addresses, expand **Auto-select by IP (optional)** in the credential editor. Enter addresses or networks such as `192.0.2.10, 192.0.2.128/25`. Quick Connect uses a matching account without a separate account confirmation. The most specific IPv4 or IPv6 range wins. Hostnames, SSH aliases and FTP do not trigger IP rules.
+- The standard password prompt starts with manual input. When a saved password is available, select it from the menu to use it once. For a different SSH username, **Reconnect** starts a fresh connection with that account. The saved session stays unchanged.
+
+Always verify the host fingerprint on first connection. One-time codes and private-key passphrases retain their own prompts.
 
 ## Sessions and accounts
 
