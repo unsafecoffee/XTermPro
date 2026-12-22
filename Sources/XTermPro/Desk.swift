@@ -53,6 +53,11 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
     @Published var panes: [UUID] = []
     @Published var paneZoom: UUID?
     @Published var ratios: [Double] = [0.5, 0.5, 0.5]
+    let canvas = PaneCanvas()
+    @Published var paneDocking = false
+    @Published var paneFrames = [UUID: CGRect]()
+    var paneLayers = [UUID]()
+    var paneHistory = [PaneSnapshot]()
     @Published var quickVisible: Bool
     @Published var composerVisible: Bool
     @Published var composerHeight: CGFloat
@@ -127,35 +132,69 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
         studio.close(self)
         return true
     }
-    func approveClose(_ list: [Session]) -> Bool {
+    func approveClose(
+        _ list: [Session], closingTab: Bool = false,
+        present: (NSAlert) -> NSApplication.ModalResponse = Dialog.runCloseConfirmation
+    ) -> Bool {
         let n = list.filter { $0.state.live }.count
         if n == 0 || !prefs.enabled("confirmClose") { return true }
-        return Dialog.confirm(
+        // Closing a window or a group can also involve just one live session.
+        let canRemember = closingTab && list.count == 1
+        if canRemember && !prefs.enabled("device.confirmCloseTab") { return true }
+        let alert = Dialog.confirmation(
             L("关闭 \(n) 个活动会话？", "Close \(n) active sessions?"),
             L("正在运行的终端任务和文件传输可能中断。", "Running commands and transfers could be interrupted."),
             L("断开并关闭", "Disconnect & close"))
+        if canRemember {
+            alert.showsSuppressionButton = true
+            let checkbox = alert.suppressionButton
+            checkbox?.title = L("记住此选项", "Remember this choice")
+            checkbox?.state = .off
+            checkbox?.toolTip = L(
+                "以后关闭单个标签时不再询问。可在「设置 → 通用」中恢复确认。",
+                "Skip confirmation when closing a single tab. Turn it back on in Settings → General.")
+        }
+        guard present(alert) == .alertSecondButtonReturn else { return false }
+        if canRemember && alert.suppressionButton?.state == .on {
+            store.set("device.confirmCloseTab", "0")
+        }
+        return true
     }
+    private var sessionRefreshPending = false
     func attach(_ tab: Session) {
         tab.desk = self
         tabs.append(tab)
         listeners[tab.id] = tab.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.objectWillChange.send() }
+            guard let self, !self.sessionRefreshPending else { return }
+            self.sessionRefreshPending = true
+            DispatchQueue.main.async { [weak self] in
+                self?.sessionRefreshPending = false
+                self?.objectWillChange.send()
+            }
         }
     }
     func detach(_ tab: Session, stop: Bool) {
         guard let i = tabs.firstIndex(where: { $0 === tab }) else { return }
         if stop { tab.shutdown() }
         listeners.removeValue(forKey: tab.id)
+        if panes.contains(tab.id) {
+            paneHistory.removeAll()
+            paneFrames[tab.id] = nil
+            paneLayers.removeAll { $0 == tab.id }
+        }
         panes.removeAll { $0 == tab.id }
         marked.remove(tab.id)
         if paneZoom == tab.id { paneZoom = nil }
+        let survivor = panes.first
         if panes.count <= 1 {
             panes = []
+            paneZoom = nil
             layout = .single
+            resetPanePositions()
         }
         tabs.remove(at: i)
         if selected == tab.id {
-            selected = panes.first ?? (tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)].id)
+            selected = paneLayers.last ?? survivor ?? (tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)].id)
             active?.view.focus()
         }
         if selected == nil || active?.hasTerminal == false, section == .terminal { activate(.terminal) }
@@ -175,39 +214,31 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
             message(L("请先取消固定标签", "Unpin the tab first"))
             return
         }
-        if approveClose([tab]) { detach(tab, stop: true) }
+        if approveClose([tab], closingTab: true) { detach(tab, stop: true) }
     }
     func closeOthers(_ tab: Session, after: Bool) {
         guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
         let list = Array(tabs.dropFirst(after ? index + 1 : 0)).filter { !$0.pinned && $0 !== tab }
         if approveClose(list) { for other in list { detach(other, stop: true) } }
     }
-    func moveTab(_ id: UUID, before target: UUID) {
-        guard id != target, let source = studio.windows.first(where: { $0.tabs[id: id] != nil }),
-            let tab = source.tabs[id: id]
+    func moveTab(_ tab: Session, relativeTo target: Session, after: Bool) {
+        guard tab !== target, let source = tab.desk, source.studio === studio,
+            source.tabs[id: tab.id] === tab, tabs[id: target.id] === target,
+            !source.isClosing, !isClosing, !store.isLocked
         else { return }
         if source !== self {
             source.detach(tab, stop: false)
             attach(tab)
         }
-        guard let i = tabs.firstIndex(where: { $0.id == id }), let j = tabs.firstIndex(where: { $0.id == target })
+        guard let i = tabs.firstIndex(where: { $0 === tab }), let j = tabs.firstIndex(where: { $0 === target })
         else { return }
-        tabs.move(fromOffsets: IndexSet(integer: i), toOffset: j + (i < j ? 1 : 0))
-        select(tab)
-    }
-    func bringTab(_ id: UUID, onto target: UUID) {
-        guard id != target, let source = studio.windows.first(where: { $0.tabs[id: id] != nil }),
-            let tab = source.tabs[id: id], tab.hasTerminal
-        else { return }
-        if source !== self {
-            source.detach(tab, stop: false)
-            attach(tab)
+        let offset = j + (after ? 1 : 0)
+        if offset != i && offset != i + 1 {
+            tabs.move(fromOffsets: IndexSet(integer: i), toOffset: offset)
         }
-        if !panes.contains(target) { panes = [target] }
-        if !panes.contains(id) { panes.append(id) }
-        layout = panes.count == 2 ? .horizontal : .tiled
-        paneZoom = nil
-        select(tab)
+        // Selecting a background tab can replace or add a pane. Within this
+        // window only the order of the tab strip should change.
+        if source !== self { select(tab) }
     }
     func pop(_ tab: Session, at point: NSPoint? = nil) {
         guard tabs.contains(where: { $0 === tab }), !store.isLocked else { return }
@@ -251,7 +282,10 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
         let old = selected
         if paneZoom != nil && paneZoom != tab.id { paneZoom = nil }
         if !panes.isEmpty, !panes.contains(tab.id) {
-            if layout == .grid && panes.count < 4 && tab.hasTerminal {
+            paneHistory.removeAll()
+            if !paneFrames.isEmpty, tab.hasTerminal {
+                addFloatingPane(tab.id)
+            } else if layout == .grid && panes.count < 4 && tab.hasTerminal {
                 panes.append(tab.id)
             } else if let old, let i = panes.firstIndex(of: old), tab.hasTerminal {
                 panes[i] = tab.id
@@ -264,14 +298,22 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
             layout = .single
             panes = []
             paneZoom = nil
+            resetPanePositions()
+        } else if !paneFrames.isEmpty, paneLayers.last != tab.id {
+            paneLayers.removeAll { $0 == tab.id }
+            paneLayers.append(tab.id)
         }
-        selected = tab.id
-        tab.unread = false
+        if old != tab.id { selected = tab.id }
+        if tab.unread { tab.unread = false }
         if tab.hasTerminal { previousTerminal = tab.id }
-        if section != .files || !tab.hasTerminal { section = tab.hasTerminal ? .terminal : .files }
+        if !tab.hasTerminal {
+            if section != .files { section = .files }
+        } else if section != .files && section != .terminal {
+            section = .terminal
+        }
         if old != tab.id {
-            showResults = false
-            historyIndex = nil
+            if showResults { showResults = false }
+            if historyIndex != nil { historyIndex = nil }
             fileBrowser.rebind()
         }
         if focus && section == .terminal { tab.view.focus() }
@@ -328,17 +370,18 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
         }
         studio.refreshMenu()
     }
-    func disconnected(_ tab: Session) {
+    func disconnected(_ tab: Session, link: SessionLink?) {
         if snapshot.items.contains(where: { $0.id == tab.id }) {
             pauseSync(L("会话已断开，请重新核对目标", "Session disconnected. Review targets."))
         }
         if active === tab { fileBrowser?.unbind() }
-        studio.tunnelEnded(tab)
+        studio.tunnelEnded(tab, link: link)
     }
     func follow(_ tab: Session, _ path: String) {
         if active === tab && (section == .files || right == .files || filesBelow) { fileBrowser.follow(path) }
     }
     func setLayout(_ style: SplitStyle) {
+        resetPanePositions()
         paneZoom = nil
         if style == .single {
             layout = style
@@ -399,14 +442,20 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
         let items = saved.map {
             SavedTab(hostID: $0.host?.id, customName: $0.customName, pinned: $0.pinned, color: $0.color)
         }
-        let nodes = panes.compactMap { id in saved.firstIndex(where: { $0.id == id }) }
+        let layerOrder = paneFrames.isEmpty ? panes : paneLayers
+        let nodes = layerOrder.compactMap { id in saved.firstIndex(where: { $0.id == id }) }
+        let frames = nodes.compactMap { paneFrames[saved[$0].id] }
         return Layout(
             name: name, tabs: items, style: layout, panes: nodes, ratios: ratios,
             active: saved.firstIndex(where: { $0.id == selected }) ?? 0, screen: window?.screen?.localizedName,
-            frame: window.map { NSStringFromRect($0.frame) })
+            frame: window.map { NSStringFromRect($0.frame) },
+            paneFrames: frames.count > 1 && frames.count == nodes.count ? frames : nil,
+            paneDocking: paneDocking ? true : nil)
     }
     func restore(_ saved: Layout, connect: Bool) {
         resetBatch()
+        resetPanePositions()
+        paneZoom = nil
         var map = [Int: UUID]()
         for (i, item) in saved.tabs.enumerated() {
             let host = library.hosts[id: item.hostID]
@@ -417,8 +466,20 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
             tab.color = item.color
             map[i] = tab.id
         }
-        panes = saved.panes.compactMap { map[$0] }
+        panes = saved.panes.compactMap { map[$0] }.filter { tabs[id: $0]?.hasTerminal == true }
         layout = panes.count > 1 ? saved.style : .single
+        if layout == .single { panes = [] }
+        paneDocking = saved.paneDocking ?? false
+        if !panes.isEmpty, let positions = saved.paneFrames, positions.count == saved.panes.count,
+            positions.allSatisfy(PaneLayout.valid)
+        {
+            var restored = [UUID: CGRect]()
+            for (index, frame) in zip(saved.panes, positions) {
+                if let id = map[index], panes.contains(id) { restored[id] = frame }
+            }
+            paneFrames = restored
+            paneLayers = panes
+        }
         ratios = saved.ratios.count == 3 ? saved.ratios.map { $0.clamped(0.15...0.85) } : [0.5, 0.5, 0.5]
         if let active = map[saved.active] ?? map.keys.min().flatMap({ map[$0] }), let tab = tabs[id: active] {
             select(tab)

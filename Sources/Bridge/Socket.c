@@ -13,6 +13,21 @@
 #include <stdlib.h>
 #include <libproc.h>
 #include <sys/proc_info.h>
+// Only resolve a shell directly launched by this application.
+int xt_shell_directory(pid_t pid, char *path, size_t capacity) {
+    struct proc_bsdinfo child;
+    struct proc_vnodepathinfo info;
+    if (pid <= 1 || !path || !capacity ||
+        proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &child, sizeof(child)) != sizeof(child) ||
+        child.pbi_ppid != (uint32_t)getpid() ||
+        proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof(info)) != sizeof(info))
+        return -1;
+    const char *cwd = info.pvi_cdir.vip_path;
+    if (*cwd != '/' || strnlen(cwd, sizeof(info.pvi_cdir.vip_path)) == sizeof(info.pvi_cdir.vip_path))
+        return -1;
+    return strlcpy(path, cwd, capacity) < capacity ? 0 : -1;
+}
+
 static void prepare(int fd) {
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     int one = 1;

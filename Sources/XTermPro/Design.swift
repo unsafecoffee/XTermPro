@@ -285,12 +285,28 @@ enum Dialog {
         a.runModal()
     }
     static func confirm(_ title: String, _ detail: String, _ yes: String, destructive: Bool = true) -> Bool {
+        confirmation(title, detail, yes, destructive: destructive).runModal() == .alertSecondButtonReturn
+    }
+    static func confirmation(_ title: String, _ detail: String, _ yes: String, destructive: Bool = true) -> NSAlert {
         let a = alert(title, detail)
         a.addButton(withTitle: L("取消", "Cancel")).keyEquivalent = "\r"
         let ok = a.addButton(withTitle: yes)
         ok.keyEquivalent = ""
         ok.hasDestructiveAction = destructive
-        return a.runModal() == .alertSecondButtonReturn
+        return a
+    }
+    static func runCloseConfirmation(_ alert: NSAlert) -> NSApplication.ModalResponse {
+        guard alert.showsSuppressionButton else { return alert.runModal() }
+        // Cancel already owns Return. Accept Escape as well, only while this alert is frontmost.
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53, event.window === alert.window, NSApp.modalWindow === alert.window,
+                event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+            else { return event }
+            alert.buttons.first?.performClick(nil)
+            return nil
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+        return alert.runModal()
     }
     static func pick(_ title: String, _ detail: String, _ options: [String]) -> Int {
         let a = alert(title, detail)

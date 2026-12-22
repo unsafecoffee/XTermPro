@@ -35,6 +35,7 @@ final class ConsoleView: LocalProcessTerminalView {
     private let gbEncoding = String.Encoding(
         rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
     private var keywordSignature = ""
+    private var wordPattern: String?
     private var wheel = WheelZoom()
     private var configuredSize = 14
     private(set) var zoomSize: Int?
@@ -81,6 +82,17 @@ final class ConsoleView: LocalProcessTerminalView {
         terminal.setCursorStyle(cursor)
         gbk = prefs["encoding"] == "GBK"
         changeScrollback(prefs.number("scroll", 100...200000))
+        let pattern = prefs.enabled("regexSelection") ? prefs["wordPattern"] : nil
+        if pattern != wordPattern {
+            wordPattern = pattern
+            selection.wordRangeProvider = nil
+            if let pattern, let rule = try? WordSelection(pattern) {
+                selection.wordRangeProvider = { [weak terminal] position, lineAt in
+                    guard let terminal else { return nil }
+                    return rule.range(at: position, in: terminal, lineAt: lineAt)
+                }
+            }
+        }
         markedForeground = NSColor(rgb: light ? 0xB04316 : 0xFFC47D)
         let keywords = prefs["keywords"]
         if keywordSignature != keywords {
@@ -113,10 +125,13 @@ final class ConsoleView: LocalProcessTerminalView {
             }
         }
         needsDisplay = true
-        registerForDraggedTypes([.fileURL, .init("org.xtermpro.tab")])
+        registerForDraggedTypes([.fileURL])
     }
     func write(_ data: Data) {
         guard process.running else { return }
+        if session?.freshDirectory == true, data.contains(13) || data.contains(10) {
+            session?.freshDirectory = false
+        }
         let bytes: [UInt8]
         if gbk, let encoded = String(data: data, encoding: .utf8)?.data(using: gbEncoding, allowLossyConversion: true) {
             bytes = Array(encoded)
@@ -237,7 +252,6 @@ final class ConsoleView: LocalProcessTerminalView {
         pasteValidatedText(value)
     }
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if sender.draggingPasteboard.string(forType: .init("org.xtermpro.tab")) != nil { return .move }
         guard
             sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
         else { return [] }
@@ -255,12 +269,6 @@ final class ConsoleView: LocalProcessTerminalView {
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         guard let session else { return false }
         session.desk?.dropHint = nil
-        if let tab = sender.draggingPasteboard.string(forType: .init("org.xtermpro.tab")),
-            let id = UUID(uuidString: tab)
-        {
-            session.desk?.bringTab(id, onto: session.id)
-            return true
-        }
         guard
             let urls = sender.draggingPasteboard.readObjects(
                 forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty

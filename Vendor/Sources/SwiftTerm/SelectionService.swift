@@ -613,17 +613,31 @@ public class SelectionService: CustomDebugStringConvertible {
         
         return result
     }
+    /// Optional double-click word boundaries in display-buffer coordinates (exclusive end).
+    /// Returning nil keeps the built-in word, whitespace and balanced-expression behavior.
+    public var wordRangeProvider: ((Position, (Int) -> BufferLine?) -> (start: Position, end: Position)?)?
+
     /**
      * Implements the behavior to select the word at the specified position or an expression
      * which is a balanced set parenthesis, braces or brackets
      */
     public func selectWordOrExpression (at uncheckedPosition: Position, in buffer: Buffer)
     {
-//        let position = Position(
-//            col: max (min (uncheckedPosition.col, buffer.cols-1), 0),
-//            row: max (min (uncheckedPosition.row, buffer.rows-1+buffer.yDisp), buffer.yDisp))
         let position = Position (col: (min (terminal.cols, max (uncheckedPosition.col, 0))),
                                  row: (max (uncheckedPosition.row, 0)))
+        defer {
+            selectionMode = .word
+            wordSelectionAnchor = (start, end)
+            setActiveAndNotify()
+        }
+        if let range = wordRangeProvider?(position, { row in
+            guard row >= 0 && row < buffer.lines.count else { return nil }
+            return buffer.lines[row]
+        }) {
+            start = range.start
+            end = range.end
+            return
+        }
         switch character (at: position, in: buffer) {
         case Character(UnicodeScalar(0)):
             simpleScanSelection (from: position, in: buffer) { ch in ch == nullChar }
@@ -649,9 +663,6 @@ public class SelectionService: CustomDebugStringConvertible {
             start = position
             end = position
         }
-        selectionMode = .word
-        wordSelectionAnchor = (start, end)
-        setActiveAndNotify()
     }
 
     /**

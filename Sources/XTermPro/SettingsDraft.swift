@@ -155,6 +155,11 @@ final class SettingsDraft: ObservableObject {
         guard store.canSave else { throw Failure(L("请先解锁", "Unlock first")) }
         var next = store.data
         next.preferences = try mergedPreferences()
+        if next.preferences.enabled("regexSelection"),
+            next.preferences["wordPattern"] != initial["wordPattern"] || !initial.enabled("regexSelection")
+        {
+            _ = try WordSelection(next.preferences["wordPattern"])
+        }
         var secrets = store.secrets
         if backupPassword != initialBackupPassword { secrets.backupPassword = backupPassword }
         let wallpaperChanged = next.preferences.wallpaperSource != store.prefs.wallpaperSource

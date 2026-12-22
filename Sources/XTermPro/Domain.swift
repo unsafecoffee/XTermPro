@@ -282,6 +282,10 @@ struct Layout: Codable, Identifiable, Equatable {
     var active = 0
     var screen: String?
     var frame: String?
+    // Aligned with panes, back to front. Older installations can still
+    // restore the ordinary split style when these optional fields are absent.
+    var paneFrames: [CGRect]?
+    var paneDocking: Bool?
 }
 enum TunnelKind: String, CaseIterable, Identifiable, Codable {
     case local = "L"
@@ -321,7 +325,9 @@ struct Preferences: Codable, Equatable {
         "theme": "dark", "language": "zh", "font": "Menlo", "fontSize": "14", "spacing": "110", "scroll": "10000",
         "device.wallpaperOpacity": "24", "device.wallpaperMode": "fill",
         "cursor": "block", "blink": "1", "mouse": "paste", "tabTitle": "name", "startup": "home",
-        "confirmClose": "1", "confirmPaste": "1", "encoding": "UTF-8", "keywords": "ERROR,FAILED,WARNING",
+        "regexSelection": "1", "wordPattern": WordSelection.defaultPattern,
+        "confirmClose": "1", "device.confirmCloseTab": "1", "confirmPaste": "1", "encoding": "UTF-8",
+        "keywords": "ERROR,FAILED,WARNING",
         "quickVisible": "1", "composerVisible": "1", "composerHeight": "46", "quickRows": "1",
         "rememberPassword": "1", "keep": "1", "keepSeconds": "30", "reconnectTries": "3", "reconnectDelay": "5",
         "parallel": "3", "commandTimeout": "30", "historyCount": "2000", "historyDays": "180",
@@ -436,6 +442,7 @@ struct Library: Codable, Equatable {
             guard work.tabs.count <= 2048, work.active >= 0,
                 work.tabs.isEmpty ? work.active == 0 : work.tabs.indices.contains(work.active),
                 work.panes.count == Set(work.panes).count, work.panes.allSatisfy(work.tabs.indices.contains),
+                work.paneFrames.map({ $0.count == work.panes.count && $0.allSatisfy(PaneLayout.valid) }) ?? true,
                 work.ratios.isEmpty
                     || (work.ratios.count == 3 && work.ratios.allSatisfy({ $0.isFinite && (0...1).contains($0) }))
             else { throw fail }

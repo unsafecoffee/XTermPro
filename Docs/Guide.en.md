@@ -79,17 +79,39 @@ Keepalive and reconnect have separate settings. Keepalive defaults to 30 seconds
 
 Open two tabs. Press `⌘D` for side by side, `⇧⌘D` for stacked panes and `⇧⌘0` for a single pane. Use the layout menu for a grid or tiling. Drag a separator to resize, or double-click a pane title to maximize and restore it.
 
-Drag a tab to reorder, move it into a pane or tear it off. Double-click a tab to rename it. Right-click for pinning, color, duplication and close options. Press `⌘B` for the sidebar.
+### Arrange panes freely
+
+Drag the six dots or the pane title to place it anywhere on the canvas. Panes can overlap or leave empty space. Drag a bottom-right corner to resize. Click a pane or select its tab to bring it forward. Drag a title into another terminal window or out of the window to create a separate one.
+
+With **Auto-dock** on, drop near an edge of another pane to split it or in the center to swap positions. Hold `⌥` to move freely. Press `Esc` during a drag to cancel. Use the undo arrow after a move or choose a preset from **Split**.
+
+### Open another shell in the same directory
+
+Double-click a **top tab**. A new tab opens on its right. For example, after `cd /var/log` in the original tab, run `pwd` in the new one to see `/var/log`. Each shell can change directories and run commands independently. The new tab keeps the name, color and text size. Running programs stay in the original shell and commands are never replayed.
+
+Local tabs launch another zsh. SSH tabs reuse the authenticated connection without saving or re-entering a password. Closing either tab leaves the other running. Losing the connection affects all tabs sharing it. Right-click and choose **Open separate connection** for an independent login.
+
+The server must allow additional SSH channels. XTerm Pro uses the shell's directory report or tries a separate directory query on Linux. If the path remains unknown, return to an idle prompt on the original host and confirm the directory query. Canceling the query or losing access to that directory will never silently open the home folder. Nested logins, elevated shells and containers cannot be duplicated.
+
+Drag a tab along the tab bar. A blue line marks the insertion point. Drop it in the empty space to the right of the last tab to move it to the end. If the tabs overflow, pause at either edge while dragging to reveal hidden tabs one by one. Press `Esc` to cancel. Reordering tabs in the same window keeps the active session and pane layout unchanged.
+
+When closing an active tab, select **Remember this choice** and click **Disconnect & close** to skip future single-tab prompts on this Mac. Click **Cancel** or press `Esc` to keep the session open and leave the preference unchanged. To restore the prompt, turn on **Settings → General → Confirm before closing a single tab** and click **Done**. Closing a group, closing a window and quitting the app still follow **Confirm before closing active sessions**.
+
+To compare two shells, start in single-pane view, double-click a top tab and drag the new tab to the right edge of the terminal. The original stays on the left and the duplicate opens on the right. Drag a tab outside the window to open it in a separate window. Right-click to rename, pin, change color or close a group of tabs. Press `⌘B` for the sidebar.
 
 ### Copy and paste
 
 Selection copies by default. Right-click pastes. Hold Shift and right-click for the context menu. Under Terminal & input, adjust mouse behavior, scrollback, cursor, highlight terms and UTF-8 or GBK encoding. Press `⌘F` to find text.
 
+**Double-click selection**　Double-click any part of `/home/storage/log`, including a slash, to select the entire path. The default rule also selects `192.0.2.8:22`, `12:34:56` and `服务：正常` as individual units, even across soft wraps. Drag to select just part of the text.
+
+Under **Settings → Terminal & input → Double-click selection**, edit the regular expression and try it on sample text. Each preview item is one match. Sample text is never saved. For example, use `\w+` to select just `storage` inside the path above. Click **Done** to apply the rule to open terminals. The reset button next to **Pattern** restores the default. When the rule is off or no match covers the click, the terminal uses its original word selection.
+
 Review multi-line pastes before sending. Inserting multiple lines without execution requires bracketed paste support on the target.
 
 ### Workspaces
 
-Use Session → Workspaces to save tab combinations and pane layouts. Startup can show the home page, a local shell, restored tabs or restored connections. Restoring a layout does not resume remote processes, temporary shell state or synchronized typing.
+Use Session → Workspaces to save tabs, relative pane positions and sizes, stacking order and auto-docking. Startup can show the home page, a local shell, restored tabs or restored connections. Restoring a layout does not resume remote processes, temporary shell state or synchronized typing.
 
 ## Broadcast and jobs
 

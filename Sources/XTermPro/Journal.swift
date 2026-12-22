@@ -38,7 +38,43 @@ enum Sanitize {
     )
     static let sgr = try! NSRegularExpression(pattern: #"\x1b\[([0-9;]{0,48})m"#)
     static func text(_ input: String) -> String {
-        controls.stringByReplacingMatches(in: input, range: NSRange(input.startIndex..., in: input), withTemplate: "")
+        guard input.utf8.contains(where: { $0 == 127 || ($0 < 32 && $0 != 9 && $0 != 10) }) else { return input }
+        return controls.stringByReplacingMatches(
+            in: input, range: NSRange(input.startIndex..., in: input), withTemplate: "")
+    }
+
+    /// Plain lines and ordinary SGR colors account for most streaming logs. Only
+    /// accept complete color codes and a final CR. Everything else (including
+    /// cursor movement, OSC and backspaces) goes through the full renderer.
+    static func simpleLine(_ input: String) -> (plain: String, color: String?)? {
+        var source = input
+        return source.withUTF8 { bytes in
+            let end = bytes.count - (bytes.last == 13 ? 1 : 0)
+            var start = 0
+            var i = 0
+            var colors = 0
+            var plain = ""
+            while i < end {
+                let byte = bytes[i]
+                if byte == 9 || (byte >= 32 && byte != 127) {
+                    i += 1
+                    continue
+                }
+                guard byte == 27, i + 2 < end, bytes[i + 1] == 91, colors < 1024 else { return nil }
+                var next = i + 2
+                while next < end && (bytes[next] == 59 || (48...57).contains(bytes[next])) { next += 1 }
+                guard next < end, next - i <= 50, bytes[next] == 109 else { return nil }
+                if colors == 0 { plain.reserveCapacity(end) }
+                plain += String(decoding: bytes[start..<i], as: UTF8.self)
+                colors += 1
+                start = next + 1
+                i = start
+            }
+            let original = end == bytes.count ? input : String(decoding: bytes[..<end], as: UTF8.self)
+            if colors == 0 { return (original, nil) }
+            plain += String(decoding: bytes[start..<end], as: UTF8.self)
+            return (plain, original)
+        }
     }
     static func safeColors(_ input: String) -> String {
         let matches = sgr.matches(in: input, range: NSRange(input.startIndex..., in: input))
@@ -174,7 +210,7 @@ final class LogStream {
         self.host = host
         self.createdFor = id
         self.prefs = journal.prefs.overriding(host?.options)
-        redaction = CommandCheck.Redaction(prefs)
+        redaction = CommandCheck.Redaction(prefs, streaming: true)
         self.meta = LogMeta(hostID: host?.id, title: host?.title ?? "Local", address: host?.address ?? "localhost")
         key = journal.key
         if !prefs.enabled("log.identity") {
@@ -192,7 +228,7 @@ final class LogStream {
             {
                 finish()
                 prefs = next
-                redaction = CommandCheck.Redaction(next)
+                redaction = CommandCheck.Redaction(next, streaming: true)
                 ended = false
                 length = 0
                 partial = ""
@@ -295,13 +331,21 @@ final class LogStream {
         }
     }
     private func line(_ kind: String, _ text: String) throws {
-        let raw = Sanitize.text(text)
-        let redrawn = kind == "output" ? OutputLine.render(text) : nil
-        let clean = redrawn ?? raw
-        let masked = redaction.matches(clean) || (redrawn != nil && redaction.matches(raw))
+        let clean: String
+        let masked: Bool
+        let colored: String?
+        if let simple = Sanitize.simpleLine(text) {
+            clean = simple.plain
+            masked = redaction.matches(clean)
+            colored = masked ? nil : simple.color
+        } else {
+            let raw = Sanitize.text(text)
+            let redrawn = kind == "output" ? OutputLine.render(text) : nil
+            clean = redrawn ?? raw
+            masked = redaction.matches(clean) || (redrawn != nil && redaction.matches(raw))
+            colored = !masked && redrawn == nil && text.contains("\u{1b}[") ? Sanitize.safeColors(text) : nil
+        }
         let content = masked ? "[•••]" : clean
-        let colored: String? =
-            !masked && redrawn == nil && text.contains("\u{1b}[") ? Sanitize.safeColors(text) : nil
         let recording = (prefs.enabled("log.record") || prefs["log.format"] == "xtplay") && kind == "output"
         let event = LogEvent(kind: kind, value: content, colorLine: colored, recorded: recording)
         let logKey = prefs.enabled("log.encrypt") ? key : nil

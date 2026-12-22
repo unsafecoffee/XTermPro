@@ -128,66 +128,139 @@ struct StartPage: View {
 }
 struct PaneGrid: View {
     @ObservedObject var desk: Desk
+    @ObservedObject var canvas: PaneCanvas
+    init(desk: Desk) {
+        self.desk = desk
+        self.canvas = desk.canvas
+    }
     var body: some View {
         let items = desk.visible
+        let split = items.count > 1
+        // A single terminal has one persistent mount. Keep its backdrop and
+        // container when switching tabs. Split panes follow their own sessions.
+        let slots = items.map { (id: split || desk.paneZoom != nil ? $0.id : nil, tab: $0) }
         GeometryReader { geo in
-            if items.count > 1 {
-                let cols =
-                    desk.layout == .vertical
-                    ? 1
-                    : desk.layout == .horizontal
-                        ? 2 : desk.layout == .grid ? 2 : max(1, Int(ceil(sqrt(Double(items.count)))))
-                let rows = desk.layout == .grid ? 2 : (items.count + cols - 1) / cols
-                VStack(spacing: 0) {
-                    ForEach(0..<rows, id: \.self) { r in
-                        HStack(spacing: 0) {
-                            ForEach(0..<cols, id: \.self) { c in
-                                let i = r * cols + c
-                                let ratio = cols == 2 ? desk.ratios[min(2, r + 1)] : 0.5
-                                let w = max(1, geo.size.width - CGFloat(cols - 1))
-                                if i < items.count {
-                                    Pane(desk: desk, tab: items[i], split: true).id(items[i].id)
-                                        .frame(width: cols == 2 ? w * (c == 0 ? ratio : 1 - ratio) : w / CGFloat(cols))
-                                } else {
-                                    Button {
-                                        desk.open()
-                                    } label: {
-                                        Label(L("新建终端", "New terminal"), systemImage: "plus")
-                                    }.buttonStyle(IceButton()).frame(maxWidth: .infinity, maxHeight: .infinity)
-                                }
-                                if c < cols - 1 {
-                                    if cols == 2 {
-                                        DividerHandle(
-                                            amount: ratioBinding(min(2, r + 1), w), range: 0.15 * w...0.85 * w,
-                                            vertical: true)
-                                    } else {
-                                        Hairline(vertical: true)
-                                    }
-                                }
-                            }
-                        }.frame(
-                            height: max(1, geo.size.height - CGFloat(rows - 1))
-                                * (rows == 2 ? (r == 0 ? desk.ratios[0] : 1 - desk.ratios[0]) : 1 / CGFloat(rows)))
-                        if r < rows - 1 {
-                            if rows == 2 {
-                                let height = max(1, geo.size.height - 1)
-                                DividerHandle(amount: ratioBinding(0, height), range: 0.15 * height...0.85 * height)
-                            } else {
-                                Hairline()
+            let plan = desk.panePlan(geo.size)
+            let preview = canvas.preview
+            ZStack(alignment: .topLeading) {
+                Color.canvas
+                if split && !plan.floating && preview == nil {
+                    vacancyButtons(plan, count: items.count)
+                }
+                ForEach(slots, id: \.id) { slot in
+                    let tab = slot.tab
+                    let moving = preview?.id == tab.id
+                    let frame =
+                        moving && (preview?.action == .move || preview?.action == .resize)
+                        ? preview?.frame : plan.frames[tab.id]
+                    let box = plan.points(frame ?? PaneLayout.full)
+                    let space: CGFloat = split ? 2 : 0
+                    let radius: CGFloat = plan.floating || moving ? 6 : 0
+                    let front = desk.selected == tab.id
+                    Pane(desk: desk, tab: tab, split: split || desk.paneZoom != nil)
+                        .frame(width: max(1, box.width - space * 2), height: max(1, box.height - space * 2))
+                        .background(Color.canvas)
+                        .clipShape(RoundedRectangle(cornerRadius: radius))
+                        .overlay {
+                            if split && (front || plan.floating) {
+                                RoundedRectangle(cornerRadius: radius)
+                                    .strokeBorder(
+                                        front ? Color.ice.opacity(0.76) : Color.line, lineWidth: moving ? 2 : 1
+                                    )
+                                    .allowsHitTesting(false)
                             }
                         }
-                    }
+                        .shadow(
+                            color: .black.opacity((plan.floating || moving) && front ? 0.22 : 0),
+                            radius: moving ? 10 : 4, y: 2
+                        )
+                        .opacity(moving && preview?.action != .resize ? (preview?.action == .move ? 0.9 : 0.35) : 1)
+                        .offset(x: box.minX + space, y: box.minY + space)
+                        .zIndex(moving ? Double(items.count + 1) : Double(plan.layers.firstIndex(of: tab.id) ?? 0) + 1)
                 }
-            } else if let tab = items.first {
-                Pane(desk: desk, tab: tab, split: desk.paneZoom != nil).id(tab.id)
+                if split && !plan.floating && preview == nil {
+                    fixedDividers(plan).zIndex(Double(items.count + 2))
+                }
+                if let preview, (preview.action != .move && preview.action != .resize) || plan.frames[preview.id] == nil
+                {
+                    let box = plan.points(preview.frame)
+                    RoundedRectangle(cornerRadius: 7).fill(Color.ice.opacity(0.17))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.ice, lineWidth: 2))
+                        .overlay {
+                            let partner = desk.tabs[id: preview.target].flatMap {
+                                plan.frames[$0.id] == nil ? $0.title : nil
+                            }
+                            Text(preview.action.label + (partner.map { " · " + $0 } ?? ""))
+                                .lineLimit(1).truncationMode(.middle).font(.system(size: 13, weight: .medium))
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .foregroundStyle(Color(0x0B2945)).background(Color(0x8AD8FF), in: Capsule())
+                        }
+                        .frame(width: max(1, box.width - 4), height: max(1, box.height - 4))
+                        .offset(x: box.minX + 2, y: box.minY + 2)
+                        .allowsHitTesting(false).zIndex(Double(items.count + 3))
+                }
             }
-        }.clipped()
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .background(PaneSurface(canvas: canvas))
+            .clipped()
+        }
+    }
+    @ViewBuilder func vacancyButtons(_ plan: PaneLayout, count: Int) -> some View {
+        ForEach(count..<max(count, plan.rows * plan.columns), id: \.self) { index in
+            let row = index / plan.columns
+            let column = index % plan.columns
+            let cut = plan.ratios[min(2, row + 1)]
+            let x =
+                plan.columns == 2
+                ? (column == 0 ? cut / 2 : (1 + cut) / 2)
+                : (Double(column) + 0.5) / Double(plan.columns)
+            let y =
+                plan.rows == 2
+                ? (row == 0 ? plan.ratios[0] / 2 : (1 + plan.ratios[0]) / 2)
+                : (Double(row) + 0.5) / Double(plan.rows)
+            Button {
+                desk.open()
+            } label: {
+                Label(L("新建终端", "New terminal"), systemImage: "plus")
+            }.buttonStyle(IceButton()).position(x: x * plan.size.width, y: y * plan.size.height)
+        }
+    }
+    @ViewBuilder func fixedDividers(_ plan: PaneLayout) -> some View {
+        let w = plan.size.width
+        let h = plan.size.height
+        ZStack(alignment: .topLeading) {
+            ForEach(0..<plan.rows, id: \.self) { row in
+                let index = min(2, row + 1)
+                let top = plan.rows == 2 ? (row == 0 ? 0 : plan.ratios[0]) : Double(row) / Double(plan.rows)
+                let bottom = plan.rows == 2 ? (row == 0 ? plan.ratios[0] : 1) : Double(row + 1) / Double(plan.rows)
+                if plan.columns == 2 {
+                    DividerHandle(amount: ratioBinding(index, w), range: 0.15 * w...0.85 * w, vertical: true)
+                        .frame(height: (bottom - top) * h)
+                        .position(x: plan.ratios[index] * w, y: (top + bottom) * h / 2)
+                }
+            }
+            if plan.columns > 2 {
+                ForEach(1..<plan.columns, id: \.self) { column in
+                    Hairline(vertical: true).frame(height: h)
+                        .position(x: w * CGFloat(column) / CGFloat(plan.columns), y: h / 2)
+                }
+            }
+            if plan.rows == 2 {
+                DividerHandle(amount: ratioBinding(0, h), range: 0.15 * h...0.85 * h)
+                    .frame(width: w).position(x: w / 2, y: h * plan.ratios[0])
+            } else if plan.rows > 2 {
+                ForEach(1..<plan.rows, id: \.self) { row in
+                    Hairline().frame(width: w).position(x: w / 2, y: h * CGFloat(row) / CGFloat(plan.rows))
+                }
+            }
+        }.frame(width: w, height: h)
     }
     func ratioBinding(_ index: Int, _ size: CGFloat) -> Binding<CGFloat> {
         Binding(
             get: { desk.ratios[index] * size }, set: { desk.ratios[index] = Double(($0 / size).clamped(0.15...0.85)) })
     }
 }
+
 struct Pane: View {
     @ObservedObject var desk: Desk
     @ObservedObject var tab: Session
@@ -196,18 +269,30 @@ struct Pane: View {
         let active = desk.selected == tab.id
         VStack(spacing: 0) {
             if split {
-                HStack(spacing: 8) {
-                    Circle().fill(tab.live ? Color.ice : .muted).frame(width: 6, height: 6)
-                    Text(tab.title).lineLimit(1)
-                    Spacer()
+                HStack(spacing: 0) {
+                    HStack(spacing: 7) {
+                        if desk.paneZoom == nil {
+                            Path { dots in
+                                for row in 0..<3 {
+                                    for column in 0..<2 {
+                                        dots.addEllipse(in: CGRect(x: column * 4, y: row * 4, width: 2, height: 2))
+                                    }
+                                }
+                            }.fill().frame(width: 6, height: 10).opacity(0.8).accessibilityHidden(true)
+                        }
+                        Circle().fill(tab.live ? Color.ice : .muted).frame(width: 6, height: 6)
+                        Text(tab.title).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                    }.padding(.horizontal, 9).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay { PaneMotion(tab: tab) }
+                        .help(L("拖动窗格，双击放大或还原", "Drag to move. Double-click to zoom or restore."))
                     Tool(
                         desk.paneZoom == nil
                             ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left",
-                        L("放大或还原面板", "Zoom or restore pane"), size: 20
-                    ) { zoom() }
-                }.padding(.horizontal, 10).frame(height: 28).foregroundStyle(active ? Color.ice : .muted)
-                    .background(active ? Color.selected : .panel).contentShape(Rectangle())
-                    .onTapGesture(count: 2) { zoom() }.simultaneousGesture(TapGesture().onEnded { desk.select(tab) })
+                        L("放大或还原面板", "Zoom or restore pane"), size: 22
+                    ) { desk.togglePaneZoom(tab) }.padding(.trailing, 6)
+                }.frame(height: 29).foregroundStyle(active ? Color.ice : .muted)
+                    .background(active ? Color.selected : .panel)
             }
             if tab.hasTerminal {
                 ConsoleMount(session: tab).padding(.leading, 13).padding(.vertical, 10)
@@ -229,12 +314,22 @@ struct Pane: View {
                 }.padding(10).background(Color.panel2)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay { if active && split { Rectangle().strokeBorder(Color.ice.opacity(0.6)).allowsHitTesting(false) } }
+            .overlay(alignment: .bottomTrailing) {
+                if split && desk.paneZoom == nil {
+                    Path { grip in
+                        for offset in [5.0, 9.0] {
+                            grip.move(to: CGPoint(x: offset, y: 14))
+                            grip.addLine(to: CGPoint(x: 14, y: offset))
+                        }
+                    }.stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                        .foregroundStyle(active ? Color.ice : .muted)
+                        .frame(width: 18, height: 18)
+                        .background(Color.panel.opacity(0.86), in: RoundedRectangle(cornerRadius: 4))
+                        .overlay { PaneMotion(tab: tab, kind: .corner) }
+                        .padding(2).help(L("拖动调整大小", "Drag to resize"))
+                }
+            }
             .clipped()
-    }
-    func zoom() {
-        desk.select(tab)
-        desk.paneZoom = desk.paneZoom == tab.id ? nil : tab.id
     }
 }
 struct StatusBar: View {

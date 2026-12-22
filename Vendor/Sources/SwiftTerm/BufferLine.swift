@@ -53,8 +53,80 @@ public final class BufferLine: CustomDebugStringConvertible {
     /// into a new row and the click must be dropped — identity alone cannot
     /// tell, because `CircularList.recycle` keeps the object in the array.
     private(set) var recycleGeneration: UInt64 = 0
-    private var data: UnsafeMutableBufferPointer<CharData>
+    private var live: UnsafeMutableBufferPointer<CharData>
     private var dataSize: Int
+
+    /// History is usually a few styles repeated across many columns. Store
+    /// their palette index in the high byte, retaining the full rune or
+    /// grapheme ID in the low 24 bits. Unusual rows keep their original cells.
+    private struct History {
+        static let blank = CharData(attribute: CharData.defaultAttr)
+        var codes: [UInt32] = []
+        private var palette: [CharData] = []
+
+        init?(_ cells: UnsafeMutableBufferPointer<CharData>, count: Int) {
+            var end = count
+            while end > 0 && cells[end - 1].code == 0 && cells[end - 1].samePresentation(as: Self.blank) {
+                end -= 1
+            }
+            guard end > 0 else { return }
+            codes.reserveCapacity(end)
+            var style = cells[0]
+            var tag: UInt32 = 0
+            palette.append(style)
+            for i in 0..<end {
+                let cell = cells[i]
+                let code = UInt32(bitPattern: cell.code)
+                guard code < 1 << 24 else { return nil }
+                if !cell.samePresentation(as: style) {
+                    style = cell
+                    if let index = palette.firstIndex(where: { $0.samePresentation(as: cell) }) {
+                        tag = UInt32(index) << 24
+                    } else {
+                        guard palette.count < 8 else { return nil }
+                        tag = UInt32(palette.count) << 24
+                        palette.append(cell)
+                    }
+                }
+                codes.append(tag | code)
+            }
+        }
+
+        subscript(_ index: Int) -> CharData {
+            guard index < codes.count else { return Self.blank }
+            let entry = codes[index]
+            var cell = palette[Int(entry >> 24)]
+            cell.code = Int32(entry & 0x00ff_ffff)
+            return cell
+        }
+    }
+    private var history: History?
+    var isCompact: Bool { history != nil }
+
+    // Only scrollback rows can be compact. Keep reads, searches and
+    // selections compact too. Materialize writable cells for edits or reflow.
+    func compactForHistory() {
+        guard dataSize >= 32, history == nil, let packed = History(live, count: dataSize) else { return }
+        history = packed
+        live.deinitialize()
+        live.deallocate()
+        live = UnsafeMutableBufferPointer(start: nil, count: 0)
+    }
+
+    private var data: UnsafeMutableBufferPointer<CharData> {
+        get {
+            if let saved = history {
+                live = .allocate(capacity: dataSize)
+                for i in 0..<dataSize { live.initializeElement(at: i, to: saved[i]) }
+                history = nil
+            }
+            return live
+        }
+        set {
+            live = newValue
+            history = nil
+        }
+    }
 
     private var fillCharacter: CharData //used to initialise data
 
@@ -75,7 +147,7 @@ public final class BufferLine: CustomDebugStringConvertible {
         self.fillCharacter = (fillData == nil) ? CharData.Null : fillData!
         let buf = UnsafeMutableBufferPointer<CharData>.allocate(capacity: cols)
         buf.initialize(repeating: fillCharacter)
-        data = buf
+        live = buf
         dataSize = cols
         self.isWrapped = isWrapped
         self.bidiState = bidiState
@@ -94,6 +166,14 @@ public final class BufferLine: CustomDebugStringConvertible {
         // cross-buffer template leaks the wrong owner.
         images = other.images
         let otherSize = other.dataSize
+        if let saved = other.history {
+            // The palette and code arrays use copy-on-write. Taking a
+            // snapshot must not expand the source's entire scrollback.
+            history = saved
+            live = UnsafeMutableBufferPointer(start: nil, count: 0)
+            dataSize = otherSize
+            return
+        }
         let buf = UnsafeMutableBufferPointer<CharData>.allocate(capacity: otherSize)
         #if os(Linux) || os(Windows)
         for i in 0..<otherSize {
@@ -103,13 +183,15 @@ public final class BufferLine: CustomDebugStringConvertible {
         _ = buf.initialize(fromContentsOf: other.data[0..<otherSize])
         #endif
         
-        data = buf
+        live = buf
         dataSize = otherSize
     }
 
     deinit {
-        data.deinitialize()
-        data.deallocate()
+        if live.baseAddress != nil {
+            live.deinitialize()
+            live.deallocate()
+        }
     }
 
     /// Returns the number of CharData cells in this row
@@ -120,7 +202,8 @@ public final class BufferLine: CustomDebugStringConvertible {
     }
 
     public func getData() -> [CharData] {
-        Array(data[0..<dataSize])
+        if let saved = history { return (0..<dataSize).map { saved[$0] } }
+        return Array(live[0..<dataSize])
     }
 
     /// Accesses the CharIndex at the specified position
@@ -128,12 +211,9 @@ public final class BufferLine: CustomDebugStringConvertible {
         get {
             // The x value in a buffer can point beyond the column, due to the way that we allow
             // buffer.x to grow (this is to support some wrapmodes and write on the edge)
-            let dataSize = self.dataSize
-            if index >= dataSize {
-                /* print ("Warning: the method \(callingMethod) has not been audited to clamp buffer.x to cols-1; fixing") */
-                return data [dataSize-1]
-            }
-            return data [index]
+            let col = min(index, dataSize - 1)
+            if let saved = history { return saved[col] }
+            return live[col]
         }
         set(value) {
             if index >= dataSize {
@@ -150,14 +230,21 @@ public final class BufferLine: CustomDebugStringConvertible {
 
     /// Returns the number of character cells the element at this position occupies.
     public func getWidth (index: Int) -> Int {
-        return Int (data [index].width)
+        return Int(self[index].width)
     }
 
     /// Erases the cell contents. Marks are line-level metadata and survive
     /// this: destruction of a recycled line goes through `destroySemanticState`.
     func clear(with attribute: Attribute) {
         let empty = CharData(attribute: attribute)
-        data.update(repeating: empty)
+        if history != nil {
+            // Recycling discards the complete previous row.
+            history = nil
+            live = .allocate(capacity: dataSize)
+            live.initialize(repeating: empty)
+        } else {
+            live.update(repeating: empty)
+        }
         images = nil
         recycleGeneration &+= 1
         bump()
@@ -171,7 +258,8 @@ public final class BufferLine: CustomDebugStringConvertible {
     }
     /// Test whether contains any chars.
     public func hasContent (index: Int) -> Bool {
-        data [index].code != 0 || data [index].attribute != CharData.defaultAttr;
+        let cell = self[index]
+        return cell.code != 0 || cell.attribute != CharData.defaultAttr
     }
 
     /// True if the buffer line has any values stored in it, false otherwise
@@ -292,6 +380,14 @@ public final class BufferLine: CustomDebugStringConvertible {
         }
         defer { bump() }
 
+        if let stored = history?.codes.count,
+           cols < len || (fillData.code == 0 && fillData.samePresentation(as: History.blank)) {
+            if cols < stored { history?.codes.removeLast(stored - cols) }
+            if cols < len { marksClampTo(width: cols) }
+            dataSize = cols
+            return
+        }
+
         if cols > len {
             let newBuf = UnsafeMutableBufferPointer<CharData>.allocate(capacity: cols)
             
@@ -392,11 +488,12 @@ public final class BufferLine: CustomDebugStringConvertible {
     ///
     public func getTrimmedLength () -> Int
     {
-        for i in (0..<dataSize).reversed() {
-            if data [i].code != 0 {
+        for i in (0..<(history?.codes.count ?? dataSize)).reversed() {
+            let cell = self[i]
+            if cell.code != 0 {
                 // A wide head on the last column must not report a length
                 // past the line.
-                return min (i + Int(data[i].width), dataSize)
+                return min (i + Int(cell.width), dataSize)
             }
         }
         return 0
@@ -429,7 +526,7 @@ public final class BufferLine: CustomDebugStringConvertible {
             }
         } else {
             for i in 0..<len {
-                data[dstCol + i] = src.data[srcCol + i]
+                data[dstCol + i] = src[srcCol + i]
             }
         }
         // Marks travel with their cells. The margin-scroll paths and reflow
@@ -516,7 +613,8 @@ public final class BufferLine: CustomDebugStringConvertible {
         if !skipNullCellsFollowingWide {
             var result = ""
             for i in startCol..<limit {
-                let character = characterProvider?(data [i]) ?? data [i].getCharacter ()
+                let cell = self[i]
+                let character = characterProvider?(cell) ?? cell.getCharacter ()
                 result.append (character)
             }
             return result
@@ -524,16 +622,16 @@ public final class BufferLine: CustomDebugStringConvertible {
         var result = ""
         var idx = startCol
         while idx < limit {
-            if idx > 0 && data [idx].code == 0 && data [idx-1].width == 2 {
+            if idx > 0 && self[idx].code == 0 && self[idx-1].width == 2 {
                 idx += 1
                 continue
             }
-            let cell = data [idx]
+            let cell = self[idx]
             let character = characterProvider?(cell) ?? cell.getCharacter ()
             result.append (character)
             if cell.width == 2 {
                 let nextIndex = idx + 1
-                if nextIndex < limit && data [nextIndex].code == 0 {
+                if nextIndex < limit && self[nextIndex].code == 0 {
                     idx += 2
                     continue
                 }

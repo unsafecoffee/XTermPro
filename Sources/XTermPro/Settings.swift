@@ -37,15 +37,18 @@ enum SettingsID: String, Identifiable, CaseIterable {
         case .about: return "info.circle"
         }
     }
+    static let wordSelectionKeywords =
+        "双击选词 选词范围 选中范围 正则表达式 路径 冒号 端口 double-click double click word selection regex regular expression path port"
     var keywords: String {
         switch self {
         case .general:
             return
-                "语言 主题 深色 浅色 启动 主页 恢复 标签 关闭 全屏 登录 开机 菜单栏 Dock 后台 休眠 防休眠 theme language startup close menu dock login background sleep"
+                "语言 主题 深色 浅色 启动 主页 恢复 标签 关闭 关闭活动会话前确认 关闭单个标签前确认 记住此选项 全屏 登录 开机 菜单栏 Dock 后台 休眠 防休眠 theme language startup close confirm before closing a single tab remember this choice menu dock login background sleep"
         case .terminal:
             return
-                "选中 自动复制 右键 粘贴 光标 前景 背景图片 自定义背景 内置背景 风景 原神 纯色 壁纸 透明度 不透明度 颜色 高亮 回滚 关键词 编码 字符集 字号 字体 行距 滚轮 缩放 GBK UTF-8 font size cursor clipboard paste mouse keywords scroll background image wallpaper gallery zoom "
-                + "童年回忆 壁纸主题 genshin impact scenery childhood solids "
+                Self.wordSelectionKeywords
+                + " 选中 自动复制 右键 粘贴 鼠标 光标 前景 背景图片 自定义背景 内置背景 风景 原神 纯色 壁纸 透明度 不透明度 颜色 高亮 回滚 关键词 编码 字符集 字号 字体 行距 滚轮 缩放 GBK UTF-8 font size cursor clipboard paste mouse keywords scroll background image wallpaper gallery zoom"
+                + " 童年回忆 壁纸主题 genshin impact scenery childhood solids "
                 + WallpaperPreset.allCases.map(\.keywords).joined(separator: " ")
         case .keys: return "全局 唤出 按键 自定义 热键 快捷键 发送 换行 历史 搜索 shortcuts hotkey keyboard"
         case .connection:
@@ -79,11 +82,14 @@ enum SettingsID: String, Identifiable, CaseIterable {
     var keys: [String] {
         switch self {
         case .general:
-            return ["language", "theme", "startup", "tabTitle", "confirmClose", "menuBar", "background", "awake"]
+            return [
+                "language", "theme", "startup", "tabTitle", "confirmClose", "device.confirmCloseTab", "menuBar",
+                "background", "awake",
+            ]
         case .terminal:
             return [
                 "font", "fontSize", "spacing", "scroll", "cursor", "blink", "mouse", "confirmPaste", "encoding",
-                "keywords", "cursorColor", "darkBG", "darkFG", "lightBG", "lightFG",
+                "keywords", "regexSelection", "wordPattern", "cursorColor", "darkBG", "darkFG", "lightBG", "lightFG",
                 "device.wallpaper", "device.wallpaperSource", "device.wallpaperOpacity", "device.wallpaperMode",
             ]
         case .keys: return KeyMap.defaults.keys.map { "key." + $0 } + ["hotKeys"]
@@ -123,6 +129,52 @@ enum SettingsID: String, Identifiable, CaseIterable {
         }
     }
 }
+private struct WordSelectionPreview: View {
+    let pattern: String
+    @Local private var example = L(
+        "/home/storage/log  192.0.2.8:22  服务：正常", "/home/storage/log  192.0.2.8:22  status:ok")
+
+    var body: some View {
+        let preview = Result { () -> [String] in
+            let rule = try WordSelection(pattern)
+            guard example.utf16.count <= 1024 else {
+                throw Failure(L("测试文本过长，请截取一小段预览。", "Use a shorter sample to preview matches."))
+            }
+            return rule.matches(in: example).compactMap { range in
+                Range(range, in: example).map { String(example[$0]) }
+            }
+        }
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("测试文本（不会保存）", "Sample text (not saved)")).font(.caption).foregroundStyle(Color.muted)
+            TextField(L("输入路径或日志片段", "Enter a path or log fragment"), text: $example)
+                .font(.system(.body, design: .monospaced)).autocorrectionDisabled()
+                .accessibilityLabel(L("选词测试文本", "Selection sample"))
+            switch preview {
+            case .failure(let error):
+                Hint(error.localizedDescription, warning: true)
+            case .success(let matches):
+                HStack(spacing: 10) {
+                    Text(L("匹配预览", "Matches")).font(.caption).foregroundStyle(Color.muted)
+                    if matches.isEmpty {
+                        Text(L("没有匹配，双击时使用终端默认选词。", "No matches. Double-click uses the terminal default."))
+                            .font(.caption).foregroundStyle(Color.muted)
+                    } else {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 6) {
+                                ForEach(matches.indices, id: \.self) { index in
+                                    Text(verbatim: matches[index]).font(.system(.body, design: .monospaced))
+                                        .foregroundStyle(Color.ice).padding(.horizontal, 7).padding(.vertical, 4)
+                                        .background(Color.selected, in: RoundedRectangle(cornerRadius: 5))
+                                }
+                            }
+                        }
+                    }
+                }.frame(minHeight: 28)
+            }
+        }
+    }
+}
+
 struct SettingsThemePreview: PreferenceKey {
     static let defaultValue: ColorScheme? = nil
     static func reduce(value: inout ColorScheme?, nextValue: () -> ColorScheme?) {
@@ -365,6 +417,14 @@ extension SettingsPage {
                     ("both", L("名称与 IP", "Name and address")),
                 ])
             flag("confirmClose", L("关闭活动会话前确认", "Confirm before closing active sessions"))
+            if draft.prefs.enabled("confirmClose") {
+                flag(
+                    "device.confirmCloseTab", L("关闭单个标签前确认", "Confirm before closing a single tab"),
+                    L(
+                        "在关闭弹窗中勾选「记住此选项」会关闭此提醒。",
+                        "Selecting “Remember this choice” in the close dialog turns off this prompt.")
+                ).padding(.leading, 16)
+            }
         }
         Card("macOS") {
             flag("menuBar", L("菜单栏快捷连接", "Menu bar shortcuts"), L("快速连接收藏的服务器。", "Quickly open favorite hosts."))
@@ -413,6 +473,8 @@ extension SettingsPage {
         }
     }
     @ViewBuilder var terminal: some View {
+        let selectionFirst = !query.clean.isEmpty && SettingsID.wordSelectionKeywords.containsText(query.clean)
+        if selectionFirst { wordSelection }
         WallpaperSettings(store: draft, search: query)
         Card(L("文字与色彩", "Text & colors")) {
             row(L("等宽字体", "Monospace font"), "font") {
@@ -465,6 +527,27 @@ extension SettingsPage {
                 ])
             flag("confirmPaste", L("多行粘贴前预览", "Preview multiline paste"))
             Hint(L("在终端中按住 Shift 再点右键，可随时打开完整菜单。", "Shift + right-click always opens the full terminal menu."))
+        }
+        if !selectionFirst { wordSelection }
+    }
+    @ViewBuilder var wordSelection: some View {
+        Card(L("双击选词", "Double-click selection")) {
+            flag(
+                "regexSelection", L("按正则表达式选词", "Select using a regular expression"),
+                L(
+                    "双击匹配范围内的任意字符即可选中整段。拖选和右键操作保持不变。",
+                    "Double-click anywhere in a match to select it. Dragging and right-clicking are unchanged."))
+            if draft.prefs.enabled("regexSelection") {
+                HStack {
+                    Text(L("选词范围", "Pattern")).fontWeight(.medium)
+                    Spacer()
+                    restoreIcon("wordPattern")
+                }
+                TextField(L("正则表达式", "Regular expression"), text: draft.choice("wordPattern"))
+                    .font(.system(.body, design: .monospaced)).autocorrectionDisabled()
+                    .accessibilityLabel(L("选词正则表达式", "Selection pattern"))
+                WordSelectionPreview(pattern: draft.prefs["wordPattern"])
+            }
         }
     }
     @ViewBuilder var connection: some View {

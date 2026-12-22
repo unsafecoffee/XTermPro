@@ -133,7 +133,15 @@ public class LocalProcess {
     // must then skip re-arming the PTY read (drainReceivedData resumes it).
     private func enqueueReceivedData(_ bytes: [UInt8]) -> Bool {
         pendingLock.lock()
-        pendingChunks.append(bytes)
+        // Merge only bytes already waiting for the same main-queue drain.
+        // A lone keystroke is delivered immediately. Bound the amount parsed
+        // per callback so one busy PTY cannot monopolize the event loop.
+        let last = pendingChunks.count - 1
+        if last >= pendingChunkIndex && pendingChunks[last].count + bytes.count <= 16 * 1024 {
+            pendingChunks[last].append(contentsOf: bytes)
+        } else {
+            pendingChunks.append(bytes)
+        }
         pendingBytes += bytes.count
         let keepReading = pendingBytes < pendingHighWaterBytes
         if !keepReading {

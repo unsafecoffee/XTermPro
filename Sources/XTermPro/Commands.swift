@@ -74,20 +74,63 @@ extension Snippet {
     }
 }
 enum CommandCheck {
+    private static let sensitiveNames = ["passwd", "apikey", "api_key", "private.key", "access.key", "bearer", "otp"]
+    private static let prompts = [
+        "password", "passphrase", "passcode", "verification code", "one[- ]time", "authenticator", "pin code",
+        "验证码", "口令", "密码", "动态码", "are you sure you want to continue connecting", "sudo.*:", "otp:",
+    ]
     private static let sensitivePattern = try! NSRegularExpression(
         pattern:
-            #"(?i)(^|[\s_-])(passwd|apikey|api_key|private.key|access.key|bearer|otp)([^a-z]|$)|(^|[\s_-])pwd\s*[:=]|--pwd\b|://[^ /]+:[^ /]+@"#
+            #"(?i)(^|[\s_-])(\#(sensitiveNames.joined(separator: "|")))([^a-z]|$)|(^|[\s_-])pwd\s*[:=]|--pwd\b|://[^ /]+:[^ /]+@"#
     )
-    private static let promptPattern = try! NSRegularExpression(
-        pattern:
-            #"(password|passphrase|passcode|verification code|one[- ]time|authenticator|pin code|验证码|口令|密码|动态码|are you sure you want to continue connecting|sudo.*:|otp:)"#
-    )
+    private static let promptPattern = try! NSRegularExpression(pattern: prompts.joined(separator: "|"))
 
-    /// Compile the user's word list once for each set of logging preferences.
+    /// High-volume output only. Every built-in alternative starts with three
+    /// literal UTF-8 bytes or contains "pwd" or "://". A hit merely asks the
+    /// original matcher to decide. Unusual Unicode and short user terms always
+    /// take that full path, preserving canonical equivalence and case folding.
+    private struct LogPrefixes {
+        let keys: Set<UInt32>
+
+        private static func simple(_ text: String) -> Bool {
+            text.unicodeScalars.allSatisfy { $0.isASCII || (0x4E00...0x9FFF).contains($0.value) }
+        }
+        private static func append(_ code: UInt32, _ byte: UInt8) -> UInt32 {
+            let folded = (65...90).contains(byte) ? byte + 32 : byte
+            return ((code << 8) | UInt32(folded)) & 0x00ff_ffff
+        }
+        init?(_ words: [String]) {
+            // If a future regex starts with metacharacters, disable the
+            // shortcut instead of assuming the first three bytes are literal.
+            guard
+                (sensitiveNames + prompts).allSatisfy({
+                    $0.utf8.prefix(3).allSatisfy { (97...122).contains($0) || $0 >= 128 }
+                })
+            else { return nil }
+            let required = sensitiveNames + prompts + ["pwd", "://"] + words
+            guard required.allSatisfy({ $0.utf8.count >= 3 && Self.simple($0) }) else { return nil }
+            keys = Set(required.map { $0.utf8.prefix(3).reduce(UInt32(0), Self.append) })
+        }
+        func possible(_ text: String) -> Bool {
+            guard Self.simple(text) else { return true }
+            var code: UInt32 = 0
+            for byte in text.utf8 {
+                code = Self.append(code, byte)
+                if keys.contains(code) { return true }
+            }
+            return false
+        }
+    }
+
     struct Redaction {
         private let words: [String]
-        init(_ prefs: Preferences) { words = prefs["redact"].parts.map { $0.lowercased() } }
+        private let prefixes: LogPrefixes?
+        init(_ prefs: Preferences, streaming: Bool = false) {
+            words = prefs["redact"].parts.map { $0.lowercased() }
+            prefixes = streaming ? LogPrefixes(words) : nil
+        }
         func matches(_ value: String, includingPrompts: Bool = true) -> Bool {
+            if let prefixes, !prefixes.possible(value) { return false }
             let text = value.lowercased()
             if words.contains(where: { text.contains($0) }) { return true }
             let range = NSRange(location: 0, length: text.utf16.count)

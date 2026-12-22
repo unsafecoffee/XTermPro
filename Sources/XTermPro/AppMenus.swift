@@ -180,6 +180,9 @@ extension Studio {
         let file = group(L("会话", "Session"))
         act(file, L("新建会话…", "New session…"), "new") { $0.editHost() }
         act(file, L("新建本地终端", "New local terminal"), "local") { $0.open() }
+        act(file, L("复制当前标签", "Duplicate current tab"), "") { desk in
+            if let tab = desk.active { desk.duplicate(tab) }
+        }
         act(file, L("新建窗口", "New window"), "window") { _ = $0.studio.newWindow() }
         act(file, L("快速连接", "Quick connect"), "quick") { $0.editorFocus = UUID() }
         act(file, L("搜索会话", "Search sessions"), "search") { d in
@@ -224,6 +227,8 @@ extension Studio {
         act(display, L("上下分屏", "Stacked"), "stack") { $0.setLayout(.vertical) }
         act(display, L("单个终端", "Single pane"), "single") { $0.setLayout(.single) }
         act(display, L("平铺所有", "Tile all"), "") { $0.setLayout(.tiled) }
+        act(display, L("自由布局", "Free layout"), "") { $0.enableFreeLayout() }
+        act(display, L("撤销布局调整", "Undo layout change"), "") { $0.undoPaneChange() }
         let windows = group(L("窗口", "Window"))
         windows.addItem(
             withTitle: L("最小化", "Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")

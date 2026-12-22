@@ -1367,16 +1367,16 @@ open class Terminal {
     {
         let buffer = self.buffer
 
-        // Fast path: all-ASCII, no charset remapping, no pending partial UTF-8
+        // Use the same bulk insert for plain ASCII and the ASCII prefix of
+        // mixed output. Leave all undecoded bytes to the Unicode path, including
+        // combining marks that attach to the last cell of the prefix.
+        var remaining = data
         if charset == nil && readingBuffer.putbackBuffer.isEmpty {
-            var allAscii = true
-            for byte in data {
-                if byte >= 0x80 { allAscii = false; break }
-            }
-            if allAscii {
+            let ascii = data.prefix { $0 < 0x80 }
+            if !ascii.isEmpty {
                 updateRange(borrowing: buffer, buffer.y)
                 let consumed = buffer.insertAsciiRun(
-                    data,
+                    ascii,
                     attribute: curAttr,
                     resolvePayload: { self.resolveActiveHyperlink() }
                 )
@@ -1384,11 +1384,11 @@ open class Terminal {
                     updateRange(borrowing: buffer, buffer.y)
                     return
                 }
-                // Partial consume (insertMode active) — fall through to per-char path
+                remaining = data.dropFirst(consumed)
             }
         }
 
-        readingBuffer.prepare(data)
+        readingBuffer.prepare(remaining)
 
         updateRange(borrowing: buffer, buffer.y)
         while readingBuffer.hasNext() {
@@ -6610,6 +6610,10 @@ open class Terminal {
         } else if scrollTop == 0 {
             // Determine whether the buffer is going to be trimmed after insertion.
             let willBufferBeTrimmed = lines.isFull
+
+            if hasScrollback && topRow >= 0 && topRow < lines.count && (!willBufferBeTrimmed || topRow > 0) {
+                lines[topRow].compactForHistory()
+            }
 
             // Insert the line using the fastest method
             if bottomRow == lines.count - 1 {

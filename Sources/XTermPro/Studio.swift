@@ -403,8 +403,9 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
         withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void
     ) { completion([.banner, .sound]) }
-    func tunnelEnded(_ tab: Session) {
-        tunnels = tunnels.filter { $0.value.id != tab.id }
+    func tunnelEnded(_ tab: Session, link: SessionLink?) {
+        let replacement = link?.members.first(where: { $0.live })?.serial
+        for (id, owner) in tunnels where owner.id == tab.id { tunnels[id] = replacement }
     }
     func tunnel(_ tunnel: Tunnel, tab: Session, start: Bool, finished: @escaping (String?) -> Void) {
         guard let master = tab.master, master.connected else {
@@ -418,7 +419,9 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
                 guard let self else { return }
                 switch result {
                 case .success:
-                    self.tunnels[tunnel.id] = start && tab.serial == token ? token : nil
+                    let owner =
+                        tab.serial == token ? token : self.allSessions.first { $0.master === master && $0.live }?.serial
+                    self.tunnels[tunnel.id] = start ? owner : nil
                     finished(nil)
                 case .failure(let error): finished(error.localizedDescription)
                 }

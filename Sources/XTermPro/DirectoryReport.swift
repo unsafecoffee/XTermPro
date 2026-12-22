@@ -38,12 +38,23 @@ extension Session {
         }
         if !report.host.isEmpty { reportedHost = report.host }
         let explicitlyRequested = waitingForCwd
+        let completion = directoryCompletion
+        directoryCompletion = nil
         waitingForCwd = false
         queryID = nil
         cwdUnverified = !report.host.isEmpty && report.host != displayHost?.host.lowercased()
         directory = report.path
+        freshDirectory = !cwdUnverified
         if !cwdUnverified && (explicitlyRequested || prefs.enabled("followShell")) { desk?.follow(self, report.path) }
-        if explicitlyRequested { desk?.message(L("当前目录 ", "Current directory ") + report.path) }
+        if explicitlyRequested, let completion {
+            if !cwdUnverified && report.host.isEmpty {
+                DispatchQueue.main.async { completion(report.path) }
+            } else {
+                desk?.message(L("无法确认原目录，未复制标签。", "Could not verify the path. No tab was opened."))
+            }
+        } else if explicitlyRequested {
+            desk?.message(L("当前目录 ", "Current directory ") + report.path)
+        }
     }
     func restoreContext() {
         guard nested, readyForInput, let address = displayHost?.address else { return }
@@ -63,8 +74,8 @@ extension Session {
         reportedHost = nil
         cwdUnverified = false
     }
-    func queryDirectory() {
-        guard let desk, let address = displayHost?.address, readyForInput, !nested,
+    func queryDirectory(completion: ((String) -> Void)? = nil) {
+        guard let desk, let address = displayHost?.address, readyForInput, !nested, !waitingForCwd,
             !view.terminal.isCurrentBufferAlternate,
             !desk.studio.windows.contains(where: { $0.sync && $0.marked.contains(id) }),
             view.currentLine.clean.matches(#"[#$%❯➜>]\s*$"#)
@@ -84,12 +95,16 @@ extension Session {
             ) + "\n\n" + DirectoryReport.printCWD
         guard
             Dialog.confirm(
-                L("读取终端当前目录？", "Read current shell directory?"), detail, L("读取", "Read"), destructive: false),
+                completion == nil
+                    ? L("读取终端当前目录？", "Read current shell directory?")
+                    : L("读取当前目录并复制标签？", "Read the directory and duplicate this tab?"),
+                detail, L("读取", "Read"), destructive: false),
             readyForInput,
             token == serial, view.currentLine == prompt, !nested, !view.terminal.isCurrentBufferAlternate
         else { return }
         let query = UUID()
         queryID = query
+        directoryCompletion = completion
         waitingForCwd = true
         directory = nil
         enter(DirectoryReport.printCWD)
@@ -97,7 +112,9 @@ extension Session {
             guard let self, self.queryID == query else { return }
             self.waitingForCwd = false
             self.queryID = nil
-            self.desk?.message(L("未收到目录报告，请在上传时指定路径。", "No directory report received. Choose the path when uploading."))
+            self.directoryCompletion = nil
+            self.desk?.message(
+                L("未收到当前目录，请确认终端已回到空闲提示符。", "No directory report received. Check that the shell is idle."))
         }
     }
 }

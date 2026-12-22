@@ -230,13 +230,32 @@ struct TabBar: View {
                                 TabLabel(desk: desk, tab: tab).id(tab.id)
                             }
                         }
-                    }.onChange(of: desk.selected) { _, id in if let id { proxy.scrollTo(id) } }
+                    }
+                    .background(PaneSurface(canvas: desk.canvas, region: .tabStrip))
+                    .onChange(of: desk.selected) { _, id in if let id { proxy.scrollTo(id) } }
                 }
             }
             Tool("plus", L("新建本地终端", "New local shell")) { desk.open() }
             if desk.section == .terminal {
+                if desk.panes.count > 1 {
+                    if !desk.paneHistory.isEmpty {
+                        Tool("arrow.uturn.backward", L("撤销上次布局调整", "Undo layout change")) { desk.undoPaneChange() }
+                    }
+                    Toggle(L("自动停靠", "Auto-dock"), isOn: $desk.paneDocking)
+                        .toggleStyle(.switch).controlSize(.small).fixedSize().padding(.horizontal, 4)
+                        .foregroundStyle(desk.paneDocking ? Color.ice : Color.muted)
+                        .help(
+                            L(
+                                "靠边分屏，居中交换。按住 ⌥ 临时自由移动。",
+                                "Drop at an edge to split or in the center to swap. Hold Option to move freely."))
+                }
                 Menu {
                     ForEach(SplitStyle.allCases) { style in Button(style.label) { desk.setLayout(style) } }
+                    Divider()
+                    Button(L("自由布局", "Free layout")) { desk.enableFreeLayout() }
+                    Toggle(L("自动停靠", "Auto-dock"), isOn: $desk.paneDocking)
+                    Button(L("撤销上次布局调整", "Undo layout change")) { desk.undoPaneChange() }
+                        .disabled(desk.paneHistory.isEmpty)
                     Divider()
                     Button(L("保存为工作区…", "Save workspace…")) { desk.saveWorkspace() }
                     Button(L("管理工作区…", "Manage workspaces…")) {
@@ -274,7 +293,9 @@ struct TabLabel: View {
                 Image(systemName: "checkmark.square.fill").foregroundStyle(Color.hot)
             } else if tab.pinned {
                 Image(systemName: "pin.fill").foregroundStyle(Color.ice)
-            } else if tab.state == .waiting || tab.state == .connecting || tab.state == .authenticating {
+            } else if tab.duplicating || tab.state == .waiting || tab.state == .connecting
+                || tab.state == .authenticating
+            {
                 ProgressView().controlSize(.mini)
             } else {
                 Circle().fill(tab.state == .online ? Color.hex(tab.color) : tab.state == .failed ? .bad : .muted).frame(
@@ -291,23 +312,22 @@ struct TabLabel: View {
         .overlay(alignment: .top) { if active { Color.hex(tab.color).frame(height: 2) } }
         .overlay(alignment: .trailing) { Hairline(vertical: true) }
         .contentShape(Rectangle()).onHover { hover = $0 }
-        .onTapGesture(count: 2) { rename() }
         .contextMenu { commands }
-        .help((tab.displayHost?.address ?? "zsh") + " · " + tab.state.label)
-        .overlay { TabMotion(tab: tab, rename: rename).padding(.trailing, tab.pinned ? 0 : 31) }
-        .onDrop(of: ["org.xtermpro.tab"], isTargeted: nil) { items in
-            items.first?.loadDataRepresentation(forTypeIdentifier: "org.xtermpro.tab") { data, _ in
-                if let data, let id = UUID(uuidString: data.string) {
-                    DispatchQueue.main.async { desk.moveTab(id, before: tab.id) }
-                }
-            }
-            return !items.isEmpty
-        }
+        .overlay { PaneMotion(tab: tab, kind: .tab) }
+        .help(
+            (tab.displayHost?.address ?? "zsh") + " · " + tab.state.label
+                + (tab.hasTerminal ? L(" · 双击复制标签，右键改名", " · Double-click to duplicate, right-click to rename") : ""))
     }
     @ViewBuilder var commands: some View {
         Button(L("重命名标签…", "Rename tab…")) { rename() }
         Button(tab.pinned ? L("取消固定", "Unpin") : L("固定标签", "Pin tab")) { tab.pinned.toggle() }
-        Button(L("复制标签并连接", "Duplicate & connect")) { desk.open(tab.host) }
+        if tab.hasTerminal {
+            Button(L("复制标签（同一目录）", "Duplicate tab in current directory")) { desk.duplicate(tab) }
+                .disabled(!tab.live)
+        }
+        if !tab.local {
+            Button(L("新建独立连接", "Open separate connection")) { desk.open(tab.host) }
+        }
         Button(L("移到新窗口", "Move to new window")) { desk.pop(tab) }
         Menu(L("标签颜色", "Tab color")) {
             ForEach(Design.colors, id: \.self) { c in

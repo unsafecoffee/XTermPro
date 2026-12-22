@@ -339,6 +339,13 @@ public struct CharData: CustomDebugStringConvertible {
     
     /// The color and character attributes for the cell
     public var attribute: Attribute
+
+    // A scrollback palette entry represents every field except the rune.
+    @inline(__always)
+    func samePresentation(as other: CharData) -> Bool {
+        width == other.width && payload.code == other.payload.code
+            && semanticContentCode == other.semanticContentCode && attribute == other.attribute
+    }
     
     /// Initializes a new instance of the CharData structure with the provided attribute and code.
     /// Use `Terminal.makeCharData` for Character-based construction.

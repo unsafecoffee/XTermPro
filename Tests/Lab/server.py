@@ -1,5 +1,7 @@
 """Ephemeral loopback-only lab. No system users, command execution, or external forwarding."""
 from pathlib import Path
+import itertools, re, weakref
+from urllib.parse import quote
 import asyncio, asyncssh, sys, os, threading, logging, secrets, socket, signal
 if os.environ.get("XTP_TRACE"):
     logging.basicConfig(level=logging.DEBUG)
@@ -45,8 +47,40 @@ class Server(asyncssh.SSHServer):
     def validate_kbdint_response(self,u,responses):return u=="otp" and list(responses)==[(root/"otp").read_text()]
     def connection_requested(self,*_):return False
     def server_requested(self,host,port):return host=="127.0.0.1" and port==forwardPort
+terminals = weakref.WeakKeyDictionary()
+shell_ids = itertools.count(3001)
+
 async def proc(p):
-    if p.command is not None:
+    # Model PTYs per authenticated SSH transport. No client command is executed.
+    shell_dirs = terminals.setdefault(p.channel.get_connection(), {})
+    cwd = "/"
+    marker = None
+    if p.command and "# xtp-tab-directory" in p.command:
+        wanted = re.search(r"wanted=(\d+)", p.command)
+        others = re.search(r'ignored=" ([0-9 ]*) "', p.command)
+        if not wanted or not others:
+            p.exit(1)
+            return
+        pid = int(wanted[1])
+        excluded = [int(n) for n in others[1].split()]
+        matches = [n for n in shell_dirs if (n == pid if pid else n not in excluded)]
+        if len(matches) != 1:
+            p.exit(1)
+            return
+        p.stdout.write("\0XTP-PWD\0%d\0%s\0" % (matches[0], shell_dirs[matches[0]]))
+        p.exit(0)
+        return
+    if p.command and p.command.startswith("exec /bin/sh -c ") and "]6315;" in p.command:
+        encoded = re.search(r'd=\$\(printf "%b" "((?:\\0[0-7]{3})+)"\)', p.command)
+        marker = re.search(r']6315;([0-9A-F-]{36});', p.command)
+        if not encoded or not marker:
+            p.exit(1)
+            return
+        cwd = bytes(int(v, 8) for v in re.findall(r"\\0([0-7]{3})",encoded[1])).decode("utf8")
+        if cwd not in shell_dirs.values():
+            p.exit(72)
+            return
+    elif p.command is not None:
         if p.command==":":p.exit(0)
         elif p.command=="fixture exit":p.stderr.write("exit fixture\n");p.exit(23)
         elif p.command=="fixture disconnect":p.channel.get_connection().abort()
@@ -57,7 +91,11 @@ async def proc(p):
         elif p.command=="pwd":p.stdout.write("/\n");p.exit(0)
         else:p.stderr.write("Fixture: command is not implemented\n");p.exit(1)
         return
-    p.stdout.write("\033]7;file://127.0.0.1/\007XTerm Pro lab\n")
+    sid = next(shell_ids)
+    shell_dirs[sid] = cwd
+    if marker:
+        p.stdout.write("\033]6315;%s;%d\007" % (marker[1], sid))
+    p.stdout.write("\033]7;file://127.0.0.1"+quote(cwd)+"\007XTerm Pro lab\n")
     while not p.stdin.at_eof():
         p.stdout.write("tester@lab:~$ ")
         while True:
@@ -67,12 +105,16 @@ async def proc(p):
             except asyncssh.TerminalSizeChanged:
                 continue
         if not line or line.strip()=="exit":break
-        if line.strip() == "cd /目录":
-            p.stdout.write("\033]7;file://127.0.0.1/%E7%9B%AE%E5%BD%95\007")
-        elif line.strip() == "cd /":
-            p.stdout.write("\033]7;file://127.0.0.1/\007")
+        if line.strip() == "cd /silent":
+            shell_dirs[sid] = "/silent"
+        elif line.strip().startswith("cd /"):
+            shell_dirs[sid] = line.strip()[3:]
+            p.stdout.write("\033]7;file://127.0.0.1"+quote(shell_dirs[sid])+"\007")
+        elif line.strip() == "pwd":
+            p.stdout.write(shell_dirs[sid]+"\n")
         else:
             p.stdout.write("reply: "+line.strip()+"\n")
+    shell_dirs.pop(sid, None)
     p.exit(0)
 def ftp():
     config_logging(level=logging.ERROR)

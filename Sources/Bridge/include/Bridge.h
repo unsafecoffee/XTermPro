@@ -7,6 +7,7 @@ int xt_accept(int server, pid_t parent);
 int xt_connect(const char *path);
 int xt_send(int fd, const void *bytes, size_t count);
 int xt_receive(int fd, void *bytes, size_t capacity);
+int xt_shell_directory(pid_t pid, char *path, size_t capacity);
 typedef int (*XTPProgress)(void *, int64_t, int64_t);
 typedef struct {
     char *result;

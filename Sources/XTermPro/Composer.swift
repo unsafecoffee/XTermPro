@@ -166,6 +166,7 @@ struct Composer: View {
                 desk.message(L("跨窗口发送已完成，保留原窗口布局。", "Sent across windows. Original layout kept."))
                 return
             }
+            desk.resetPanePositions()
             desk.panes = targets.map(\.id)
             desk.layout = .tiled
             desk.paneZoom = nil

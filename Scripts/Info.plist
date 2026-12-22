@@ -6,8 +6,8 @@
 <key>CFBundleIdentifier</key><string>local.xtermpro.desktop</string>
 <key>CFBundleExecutable</key><string>XTermPro</string>
 <key>CFBundleIconFile</key><string>XTermPro.icns</string>
-<key>CFBundleVersion</key><string>109</string>
-<key>CFBundleShortVersionString</key><string>1.0.9</string>
+<key>CFBundleVersion</key><string>114</string>
+<key>CFBundleShortVersionString</key><string>1.0.14</string>
 <key>SUFeedURL</key><string>https://github.com/unsafecoffee/XTermPro/releases/latest/download/appcast.xml</string>
 <key>SUPublicEDKey</key><string>aS8i8+reY0oylzWYUo/5eHy9wFj7qNaF6u3cn7ok8Ks=</string>
 <key>SUEnableAutomaticChecks</key><false/>
