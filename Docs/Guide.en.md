@@ -125,6 +125,28 @@ Under **Settings → Terminal & input → Double-click selection**, edit the reg
 
 Review multi-line pastes before sending. Inserting multiple lines without execution requires bracketed paste support on the target.
 
+### Find commands by prefix
+
+At a shell prompt, type `ss` and press `PageUp` to find an earlier command starting with `ss`. Repeat to go back further. `PageDown` moves toward newer matches. On compact Mac keyboards use `Fn ↑` and `Fn ↓`. Hold `Shift` with either page key to scroll regular terminal output, or use the mouse wheel.
+
+**In the terminal** the running program receives the page keys. Vim handles its own paging. Your local or remote shell controls history search, cursor placement and what happens after the newest match. XTerm Pro leaves server configuration files untouched.
+
+**In the composer** press `⌘E` and enter a prefix. `PageUp` and `PageDown` use the text before the cursor to search single-line commands recorded on this Mac for the current host. An empty prefix matches all such commands. Moving past the newest match restores your draft. Browsing sends nothing. The ordinary up and down arrows still browse the full history.
+
+If the shell has no prefix bindings, you can run the matching pair below in that session. These bindings last for the current shell only.
+
+**Bash (Readline)**
+
+`bind '"\e[5~": history-search-backward'`
+
+`bind '"\e[6~": history-search-forward'`
+
+**Zsh (ZLE)**
+
+`bindkey '^[[5~' history-beginning-search-backward`
+
+`bindkey '^[[6~' history-beginning-search-forward`
+
 ### Workspaces
 
 Use Session → Workspaces to save the layout. Docked layouts remember tab order, selection in each pane and divider ratios. Free layouts remember relative positions, sizes, stacking order and snapping. Startup can show the home page, a local shell, restored tabs or restored connections. Restoring a layout does not resume remote processes, temporary shell state or synchronized typing.

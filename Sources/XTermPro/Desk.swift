@@ -73,7 +73,7 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
     @Published var marked = Set<UUID>()
     @Published var sync = false
     @Published var textOnly = false
-    @Published var historyIndex: Int?
+    var historyCursor: HistoryCursor?
     @Published var showResults = false
     @Published var results = [BatchResult]()
     @Published var selectedResult: UUID?
@@ -84,7 +84,6 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
     @Published var inspectorWidth: CGFloat = 274
     @Published var belowHeight: CGFloat = 270
     var fileBrowser: Browser!
-    var preHistory = ""
     var syncDraft = ""
     var syncPaused = false
     private var toastEnd: DispatchWorkItem?
@@ -330,7 +329,7 @@ final class Desk: NSObject, ObservableObject, NSWindowDelegate {
         }
         if old != tab.id {
             if showResults { showResults = false }
-            if historyIndex != nil { historyIndex = nil }
+            historyCursor = nil
             fileBrowser.rebind()
         }
         checkSplitTargets()
