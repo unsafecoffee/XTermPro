@@ -1,10 +1,14 @@
 import { Layout, dropZone, type Branch, type Drop, type Leaf, type Side } from './layout.ts'
 import { Tab } from './terminal.ts'
-import { $, $$, esc, icon, tool, popup, toast, type Item } from './ui.ts'
+import { $, $$, esc, icon, tool, popup, toast, modal, textField, field, type Item } from './ui.ts'
+import { labelColors } from './walls.ts'
 
 type Hooks = {
   forwards: () => void
   close: (tab: Tab) => void
+  closeSet: (tabs: Tab[]) => void
+  detach: (tab: Tab) => void
+  undo: () => void
   duplicate: (tab: Tab, side?: Side) => void
   add: () => void
   changed: () => void
@@ -37,9 +41,34 @@ export class Desk {
     this.render()
   }
   remove(tab: Tab) {
-    this.layout.remove(tab.id)
-    this.tabs.delete(tab.id)
-    tab.dispose()
+    this.removeSet([tab])
+  }
+  removeSet(tabs: Tab[]) {
+    for (const tab of tabs) {
+      this.layout.remove(tab.id)
+      this.tabs.delete(tab.id)
+      tab.dispose()
+    }
+    this.render()
+  }
+  detach(t: Tab) {
+    t.detached = true
+    t.view.hidden = true
+    t.view.remove()
+    this.layout.remove(t.id)
+    this.render(false)
+  }
+  dock(t: Tab, x?: number, y?: number) {
+    if (!t.detached || !this.tabs.has(t.id)) return
+    t.detached = false
+    const target = x !== undefined && y !== undefined ? this.at(x * innerWidth, y * innerHeight) : undefined
+    const side = target?.zone !== 'center' && this.layout.panes.length < 12 ? target?.zone : undefined
+    this.layout.add(t.id, target?.leaf, side)
+    if (target && target.index !== undefined) {
+      const ids = target.leaf.tabs
+      ids.splice(ids.indexOf(t.id), 1)
+      ids.splice(target.index, 0, t.id)
+    }
     this.render()
   }
   select(id: string, focus = true) {
@@ -71,6 +100,8 @@ export class Desk {
     $('#commandbar').hidden = empty
     root.replaceChildren()
     if (layout.root) {
+      for (const p of layout.panes)
+        p.tabs.sort((a, b) => Number(this.tabs.get(b)!.pinned) - Number(this.tabs.get(a)!.pinned))
       const zoom = layout.panes.find((p) => p.id === layout.zoom)
       const node = this.branch(zoom || layout.root)
       root.append(node)
@@ -100,6 +131,9 @@ export class Desk {
         item.setAttribute('aria-selected', String(visible))
         item.classList.toggle('unread', t.unread)
         item.dataset.state = t.state
+        const color = t.tagColor || t.host.labelColor || ''
+        item.classList.toggle('marked', !!color)
+        item.style.setProperty('--tab-color', color)
         item.title = t.description
         const label = $('.tab-label', item)
         if (label.textContent !== t.title) label.textContent = t.title
@@ -170,7 +204,7 @@ export class Desk {
       <div class="tab-list" role="tablist">${p.tabs
         .map((id) => {
           const tab = this.tabs.get(id)!
-          return `<div data-tab="${id}" role="tab" tabindex="0"><i class="dot"></i><span class="tab-label">${esc(tab.title)}</span><i class="unread-dot"></i>${tool('close', 'x', '关闭标签')}</div>`
+          return `<div data-tab="${id}" role="tab" tabindex="0"><i class="dot"></i><span class="tab-label">${esc(tab.title)}</span><i class="unread-dot"></i>${tab.pinned ? tool('unpin', 'pin', '取消固定') : tool('close', 'x', '关闭标签')}</div>`
         })
         .join('')}</div>
       <div class="tab-tools">${tool('new', 'plus', '打开本地终端')}${multi ? tool('zoom', 'expand', this.layout.zoom ? '还原分屏' : '最大化此窗格') : ''}
@@ -197,14 +231,23 @@ export class Desk {
         this.render()
       }
     const split = $('[data-action=split]', el)
+    if (zoom)
+      $('.tab-strip', el).ondblclick = (e) => {
+        if (!(e.target as Element).closest('[data-tab],button')) zoom.click()
+      }
     split.onclick = () => {
       this.select(p.current, false)
       popup(split, this.splitMenu(this.current!))
     }
     for (const tab of $$('[data-tab]', list)) {
       const t = this.tabs.get(tab.dataset.tab!)!
-      $('[data-action=close]', tab).onclick = (e) => {
+      const pin = () => {
+        t.pinned = !t.pinned
+        this.render()
+      }
+      $('button', tab).onclick = (e) => {
         e.stopPropagation()
+        if (t.pinned) return pin()
         this.hooks.close(t)
       }
       tab.onpointerdown = (e) => {
@@ -225,14 +268,49 @@ export class Desk {
       tab.oncontextmenu = (e) => {
         e.preventDefault()
         this.select(t.id, false)
+        const position = p.tabs.indexOf(t.id)
+        const closeItems: Item[] = []
+        const closing = (label: string, ids: string[]) => {
+          const tabs = ids.map((id) => this.tabs.get(id)!).filter((other) => other !== t && !other.pinned)
+          if (tabs.length) closeItems.push({ label, icon: 'x', run: () => this.hooks.closeSet(tabs) })
+        }
+        closing('关闭左侧标签', p.tabs.slice(0, position))
+        closing('关闭右侧标签', p.tabs.slice(position + 1))
+        closing('关闭其他标签', p.tabs)
         popup(e, [
           { label: '复制标签', icon: 'copy', run: () => this.hooks.duplicate(t) },
+          { label: t.pinned ? '取消固定' : '固定标签', icon: 'pin', run: pin },
+          {
+            label: '重命名与颜色',
+            icon: 'paint',
+            run: async () => {
+              const ok = await modal({
+                title: '重命名与颜色',
+                icon: 'paint',
+                accept: '应用',
+                body: `<div class="form-grid">${field('标签名称', textField(t.alias, 'alias', t.host.name || '留空恢复默认', 'maxlength="64"'), true)}${field('标签颜色', labelColors('tagColor', t.tagColor), true)}</div>`,
+                save: (form) => {
+                  const f = new FormData(form)
+                  t.alias = String(f.get('alias') || '').trim()
+                  t.tagColor = String(f.get('tagColor') || '')
+                },
+              })
+              if (ok) this.paint()
+            },
+          },
+          ...(t.isShell && t.state === 'ready'
+            ? [{ label: '移到独立窗口', icon: 'monitor' as const, run: () => this.hooks.detach(t) }]
+            : []),
           ...this.splitMenu(t),
           ...(t.host.protocol === 'ssh'
             ? [{ label: 'SSH 端口转发', icon: 'connect' as const, run: this.hooks.forwards }]
             : []),
           { label: '查找终端内容', icon: 'search', run: () => t.search(), divider: true },
-          { label: '关闭此标签', icon: 'x', danger: true, run: () => this.hooks.close(t) },
+          { label: '重新打开关闭的标签', icon: 'history', run: this.hooks.undo },
+          ...closeItems,
+          ...(!t.pinned
+            ? [{ label: '关闭此标签', icon: 'x' as const, danger: true, run: () => this.hooks.close(t) }]
+            : []),
         ])
       }
     }
@@ -302,8 +380,12 @@ export class Desk {
       tag.remove()
       guide.remove()
       document.body.classList.remove('moving')
-      if (!e || !dragging) return
+      const el = down.target as HTMLElement
+      if (el.hasPointerCapture(down.pointerId)) el.releasePointerCapture(down.pointerId)
+      if (!e || !dragging || !this.layout.find(tab.id)) return
       const target = this.at(e.clientX, e.clientY)
+      if (!target && (e.clientX < 0 || e.clientY < 0 || e.clientX >= innerWidth || e.clientY >= innerHeight))
+        return this.hooks.detach(tab)
       if (!target) return
       if (target.zone !== 'center' && this.layout.panes.length >= 12) {
         toast('最多同时显示 12 个窗格')
@@ -323,6 +405,8 @@ export class Desk {
         if (!dragging) {
           if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 6) return
           dragging = true
+          const el = down.target as HTMLElement
+          if (el.isConnected) el.setPointerCapture(down.pointerId)
           document.body.append(guide, tag)
           document.body.classList.add('moving')
         }
@@ -347,7 +431,20 @@ export class Desk {
       },
       opts,
     )
-    window.addEventListener('pointerup', (e) => finish(e), opts)
+    window.addEventListener(
+      'pointerup',
+      (e) => {
+        if (e.pointerId === down.pointerId) finish(e)
+      },
+      opts,
+    )
+    window.addEventListener(
+      'lostpointercapture',
+      (e) => {
+        if (e.pointerId === down.pointerId && dragging) finish()
+      },
+      opts,
+    )
     window.addEventListener('pointercancel', () => finish(), opts)
     window.addEventListener('blur', () => finish(), opts)
     window.addEventListener(

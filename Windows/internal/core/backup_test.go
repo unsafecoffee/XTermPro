@@ -36,7 +36,7 @@ func TestPortableBackupAcrossAccounts(t *testing.T) {
 	must(t, e)
 	must(t, s.pin("db.example.org:22", "SHA256:demo-fingerprint"))
 	prefs := s.Snapshot().Settings
-	prefs.Commands = []Command{{"检查", "echo 测试"}}
+	prefs.Commands = []Command{{Group: "运维", Name: "检查", Text: "echo 测试"}}
 	prefs.Theme, prefs.Wallpaper = "light", "custom"
 	photo := testPhoto(t, 37)
 	must(t, s.Preferences(prefs, photo))
@@ -224,5 +224,41 @@ func TestBackup500(t *testing.T) {
 	must(t, r.Apply(false, false))
 	if got := dst.Snapshot().Hosts; len(got) != 500 || got[499].Group != "测试-24" {
 		t.Fatal("lost records")
+	}
+}
+func TestExtraMigration(t *testing.T) {
+	s, other := tempStore(t), tempStore(t)
+	h, e := s.SaveHost(Host{Host: "lab.example.org", User: "tester"}, "", false)
+	must(t, e)
+	local, e := other.SaveHost(Host{Host: h.Host, User: h.User}, "locally-kept", false)
+	must(t, e)
+	must(t, s.Group("", "测试 / 空组"))
+	w := WindowLayout{Tabs: []WindowTab{{Profile: h.ID, Protocol: h.Protocol, Host: h.Host, User: h.User, Port: h.Port}}, Root: &Pane{Tabs: []int{0}}}
+	must(t, s.SaveSpace("测试", w, false))
+	key := "ssh · tester@lab.example.org:22"
+	f := Forward{ID: newID(), Peer: key, Kind: "local", Name: "预设", Port: 5812, Target: "127.0.0.1", To: 5218}
+	must(t, s.change(func(d *state) error {
+		d.Forwards = []Forward{f}
+		d.Bookmarks = map[string][]string{key: {"/var/log"}}
+		return nil
+	}))
+	data, e := s.Backup(fixturePassword, false)
+	must(t, e)
+	for pass := range 2 {
+		plan, e := other.PreviewBackup(data, fixturePassword)
+		must(t, e)
+		p := plan.Preview
+		if p.Forwards != 1-pass || p.Spaces != 1-pass || p.Bookmarks != 1-pass || p.Groups != 1-pass {
+			t.Fatal(p)
+		}
+		must(t, plan.Apply(false, false))
+	}
+	if other.data.Forwards[0].ID == f.ID || other.Spaces()[0].Layout.Tabs[0].Profile != local.ID || len(other.data.Bookmarks[key]) != 1 {
+		t.Fatal("incorrect merge")
+	}
+	pw, e := other.secret(local)
+	must(t, e)
+	if pw != "locally-kept" {
+		t.Fatal("local password changed")
 	}
 }

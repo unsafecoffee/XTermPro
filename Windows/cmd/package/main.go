@@ -88,7 +88,15 @@ func notices(env []string) []byte {
 	}
 	sort.Strings(deps)
 	for _, d := range deps {
-		appendText(d+" "+pkg.Dependencies[d], filepath.Join("node_modules", d, "LICENSE"))
+		name := d + " " + pkg.Dependencies[d]
+		file := filepath.Join("node_modules", d, "LICENSE")
+		// The 0.14.0 tarball omits LICENSE. Include the source file and
+		// typings notices with the MIT license shipped by the parent project.
+		if _, err := os.Stat(file); os.IsNotExist(err) && name == "@xterm/addon-serialize 0.14.0" {
+			name += "\nCopyright (c) 2019 The xterm.js authors. All rights reserved.\nCopyright (c) 2017 The xterm.js authors. All rights reserved."
+			file = filepath.Join("node_modules", "@xterm", "xterm", "LICENSE")
+		}
+		appendText(name, file)
 	}
 	for _, item := range []string{"main.js.LEGAL.txt", "main.css.LEGAL.txt"} {
 		file := filepath.Join("frontend", "dist", item)

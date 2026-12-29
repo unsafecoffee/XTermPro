@@ -7,7 +7,7 @@ Name "XTerm Pro ${VER}"
 OutFile "..\out\XTerm-Pro-${VER}-windows-${CPU}-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\XTerm Pro"
 BrandingText "XTerm Pro  ·  ${VER}  ·  ${CPU}"
-VIProductVersion "2.0.0.4"
+VIProductVersion "2.0.0.5"
 VIAddVersionKey "ProductName" "XTerm Pro"
 VIAddVersionKey "ProductVersion" "${VER}"
 VIAddVersionKey "FileDescription" "XTerm Pro Setup"
@@ -70,7 +70,10 @@ FunctionEnd
 !macro RequireClosed
   again:
   FindWindow $0 "XTermProDesktop"
+  StrCmp $0 0 0 busy
+  FindWindow $0 "XTermProTerminalView"
   StrCmp $0 0 closed
+  busy:
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "请先退出 XTerm Pro，避免中断会话和文件传输。" IDRETRY again
   Abort
   closed:

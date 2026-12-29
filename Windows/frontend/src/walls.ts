@@ -1,4 +1,4 @@
-import type { Settings } from './api.ts'
+import type { Host, Settings } from './api.ts'
 export const colors: Record<string, string> = {
   deepSea: '#0D1826',
   graphite: '#17191F',
@@ -58,4 +58,44 @@ export function background(s: Settings, custom: string) {
   body.style.setProperty('--wall-opacity', String(s.opacity / 100))
   body.style.setProperty('--terminal', colors[s.wallpaper] || 'var(--canvas)')
   body.style.setProperty('--ink', isLight(s) ? '#152F49' : '#E2EDF8')
+}
+
+// Keep the photo inherited from the root unless this profile overrides it.
+export function profileTheme(el: HTMLElement, h: Host, s: Settings) {
+  const theme = h.palette || s.theme
+  const key = h.wallpaper || s.wallpaper
+  const light = isLight({ ...s, theme, wallpaper: key })
+  const set = (name: string, v?: string) =>
+    v ? el.style.setProperty(name, v) : el.style.removeProperty(name)
+  set('--terminal', colors[key] || (h.palette ? (light ? '#f4f8fc' : '#0d1826') : 'var(--canvas)'))
+  set('--ink', light ? '#152F49' : '#E2EDF8')
+  set('--wall', h.wallpaper ? imageFor(h.wallpaper) : '')
+  return light
+}
+
+export function labelColors(name: string, active = '', inherit = '跟随会话') {
+  const entries = [
+    ['', inherit],
+    ['#f87171', '红色 · 生产'],
+    ['#f59e42', '橙色 · 预发'],
+    ['#36c396', '绿色 · 测试'],
+    ['#55b4f7', '蓝色 · 开发'],
+    ['#b497ff', '紫色'],
+    ['#ea86be', '粉色'],
+  ]
+  if (/^#[a-f0-9]{6}$/i.test(active) && !entries.some(([value]) => value === active))
+    entries.push([active, active])
+  return `<select name="${name}">${entries.map(([v, text]) => `<option value="${v}" ${v === active ? 'selected' : ''}>${text}</option>`).join('')}</select>`
+}
+export function profileWalls(active = '') {
+  const item = (k: string, v: string) =>
+    `<option value="${k}" ${k === active ? 'selected' : ''}>${v}</option>`
+  return `<select name="wallpaper">${item('', '跟随全局') + item('none', '无图片')}${Object.entries(gallery)
+    .map(
+      ([g, ls]) =>
+        `<optgroup label="${g}">${Object.entries(ls)
+          .map(([k, v]) => item(k, v))
+          .join('')}</optgroup>`,
+    )
+    .join('')}</select>`
 }

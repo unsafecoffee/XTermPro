@@ -15,7 +15,8 @@ args = parser.parse_args()
 extractor = shutil.which('7zz') or shutil.which('7z')
 if not extractor:
     raise SystemExit('7-Zip (7zz or 7z) is required')
-version = json.loads((root/'package.json').read_text(encoding='utf-8'))['version']
+package = json.loads((root/'package.json').read_text(encoding='utf-8'))
+version = package['version']
 manifest = {line[66:]:line[:64] for line in (args.out/'SHA256SUMS.txt').read_text().splitlines()}
 assert len(manifest)==4
 for arch, code in (('x64',0x8664),('arm64',0xaa64)):
@@ -35,11 +36,16 @@ for arch, code in (('x64',0x8664),('arm64',0xaa64)):
             assert z.read('XTerm Pro/'+name)==b,(arch,name)
         assert z.read('XTerm Pro/LICENSE.txt')==(root.parent/'LICENSE').read_bytes()
         notices=z.read('XTerm Pro/THIRD-PARTY.txt')
+        for name, release in package['dependencies'].items():
+            assert f'{name} {release}'.encode() in notices,name
         for dep in (b'@xterm/xterm',b'golang.org/x/crypto',b'github.com/wailsapp/wails',b'lucide',
                     b'pinyin-pro ',b'diff ',b'golang.org/x/text '):
             assert dep in notices,dep
         assert version in z.read('XTerm Pro/README.txt').decode('utf-8-sig')
         app=z.read('XTerm Pro/XTerm Pro.exe')
+        for signal in (b'XTermProTerminalView', b'--terminal-window', b'runSelected', b'windowOpen',
+                       b'pickX', b'windowInit', b'editOutside', b'saveRun'):
+            assert signal in app,signal
         assert version.encode('utf-16le') in app
         assert version.encode('utf-16le') in installer.read_bytes()
         offset,=struct.unpack_from('<I',app,0x3c)

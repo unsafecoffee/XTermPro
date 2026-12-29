@@ -15,7 +15,7 @@ import (
 	"unicode"
 )
 
-const Version = "2.0.0-preview.4"
+const Version = "2.0.0-preview.5"
 
 func newID() string {
 	var b [16]byte
@@ -24,52 +24,58 @@ func newID() string {
 }
 
 type Command struct {
-	Name string `json:"name"`
-	Text string `json:"text"`
+	Group string `json:"group,omitempty"`
+	Name  string `json:"name"`
+	Text  string `json:"text"`
 }
 
 type Settings struct {
-	MonitorEvery      int             `json:"monitorEvery,omitempty"`
-	MonitorBackground bool            `json:"monitorBackground,omitempty"`
-	MonitorNotify     bool            `json:"monitorNotify,omitempty"`
-	LimitCPU          int             `json:"limitCPU,omitempty"`
-	LimitMem          int             `json:"limitMem,omitempty"`
-	LimitDisk         int             `json:"limitDisk,omitempty"`
-	Font              string          `json:"font,omitempty"`
-	LineHeight        int             `json:"lineHeight,omitempty"`
-	Cursor            string          `json:"cursor,omitempty"`
-	Blink             bool            `json:"blink,omitempty"`
-	Highlight         bool            `json:"highlight,omitempty"`
-	Rules             []HighlightRule `json:"rules,omitempty"`
-	Theme             string          `json:"theme"`
-	Shell             string          `json:"shell"`
-	Size              int             `json:"size"`
-	History           int             `json:"history"`
-	AutoCopy          bool            `json:"autoCopy"`
-	RightPaste        bool            `json:"rightPaste"`
-	ConfirmClose      bool            `json:"confirmClose"`
-	Remember          bool            `json:"remember"`
-	Wallpaper         string          `json:"wallpaper"`
-	Opacity           int             `json:"opacity"`
-	WordPattern       string          `json:"wordPattern"`
-	Commands          []Command       `json:"commands"`
-	Startup           string          `json:"startup"`
-	Reconnect         bool            `json:"reconnect"`
-	RetryCount        int             `json:"retryCount"`
-	RetrySeconds      int             `json:"retrySeconds"`
-	LogOutput         bool            `json:"logOutput"`
-	LogDays           int             `json:"logDays"`
-	LogMB             int             `json:"logMB"`
-	CheckDaily        bool            `json:"checkDaily"`
-	UpdateTrack       string          `json:"updateTrack"`
+	Hotkeys           map[string]string `json:"hotkeys,omitempty"`
+	MonitorBar        bool              `json:"monitorBar,omitempty"`
+	MonitorEvery      int               `json:"monitorEvery,omitempty"`
+	MonitorBackground bool              `json:"monitorBackground,omitempty"`
+	MonitorNotify     bool              `json:"monitorNotify,omitempty"`
+	LimitCPU          int               `json:"limitCPU,omitempty"`
+	LimitMem          int               `json:"limitMem,omitempty"`
+	LimitDisk         int               `json:"limitDisk,omitempty"`
+	Font              string            `json:"font,omitempty"`
+	LineHeight        int               `json:"lineHeight,omitempty"`
+	Cursor            string            `json:"cursor,omitempty"`
+	Blink             bool              `json:"blink,omitempty"`
+	Highlight         bool              `json:"highlight,omitempty"`
+	Rules             []HighlightRule   `json:"rules,omitempty"`
+	Theme             string            `json:"theme"`
+	Shell             string            `json:"shell"`
+	Size              int               `json:"size"`
+	History           int               `json:"history"`
+	AutoCopy          bool              `json:"autoCopy"`
+	RightPaste        bool              `json:"rightPaste"`
+	ConfirmClose      bool              `json:"confirmClose"`
+	Remember          bool              `json:"remember"`
+	Wallpaper         string            `json:"wallpaper"`
+	Opacity           int               `json:"opacity"`
+	WordPattern       string            `json:"wordPattern"`
+	Commands          []Command         `json:"commands"`
+	Startup           string            `json:"startup"`
+	Reconnect         bool              `json:"reconnect"`
+	RetryCount        int               `json:"retryCount"`
+	RetrySeconds      int               `json:"retrySeconds"`
+	LogOutput         bool              `json:"logOutput"`
+	LogDays           int               `json:"logDays"`
+	LogMB             int               `json:"logMB"`
+	CheckDaily        bool              `json:"checkDaily"`
+	UpdateTrack       string            `json:"updateTrack"`
 }
 
 func defaults() Settings {
 	return Settings{Theme: "dark", Shell: "powershell", Size: 15, History: 5000, AutoCopy: true, RightPaste: true, ConfirmClose: true, Remember: true, Opacity: 18,
-		Commands: []Command{{"磁盘容量", "df -h"}, {"内存占用", "free -h"}, {"系统负载", "uptime"}, {"最近日志", "journalctl -n 50 --no-pager"}}}
+		Commands: []Command{{Name: "磁盘容量", Text: "df -h"}, {Name: "内存占用", Text: "free -h"}, {Name: "系统负载", Text: "uptime"}, {Name: "最近日志", Text: "journalctl -n 50 --no-pager"}}}
 }
 
 func (s Settings) validate() error {
+	if err := checkKeys(s.Hotkeys); err != nil {
+		return err
+	}
 	switch s.MonitorEvery {
 	case 0, 5, 10, 15, 30, 60:
 	default:
@@ -97,6 +103,9 @@ func (s Settings) validate() error {
 		return errors.New("设置值超出可用范围")
 	}
 	for _, cmd := range s.Commands {
+		if !validText(cmd.Group) || len(cmd.Group) > 128 {
+			return errors.New("快捷命令分组无效")
+		}
 		if strings.TrimSpace(cmd.Name) == "" || len(cmd.Name) > 90 || strings.TrimSpace(cmd.Text) == "" || len(cmd.Text) > 16384 {
 			return errors.New("请填写有效的快捷命令和名称")
 		}
@@ -105,6 +114,9 @@ func (s Settings) validate() error {
 }
 
 type Host struct {
+	Palette    string `json:"palette,omitempty"`
+	Wallpaper  string `json:"wallpaper,omitempty"`
+	LabelColor string `json:"labelColor,omitempty"`
 	Note       string `json:"note,omitempty"`
 	Room       string `json:"room,omitempty"`
 	Model      string `json:"model,omitempty"`
@@ -145,6 +157,11 @@ func (h Host) Address() string {
 	return net.JoinHostPort(strings.ToLower(h.Host), strconv.Itoa(h.Port))
 }
 func (h *Host) normalize() error {
+	if (h.LabelColor != "" && !colorHex.MatchString(h.LabelColor)) ||
+		(h.Palette != "" && h.Palette != "dark" && h.Palette != "light") ||
+		len(h.Wallpaper) > 32 || strings.Trim(h.Wallpaper, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		return errors.New("请检查会话背景和标签颜色")
+	}
 	h.Host = strings.TrimSpace(h.Host)
 	if strings.HasPrefix(h.Host, "[") && strings.HasSuffix(h.Host, "]") {
 		h.Host = h.Host[1 : len(h.Host)-1]

@@ -1,10 +1,11 @@
 import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
+import { SerializeAddon } from '@xterm/addon-serialize'
 import { call, type Connect, type Host, type Settings, endpoint, fileOnly, shellName, uid } from './api.ts'
 import { confirmBox, toast, $, icon, tool, attempt } from './ui.ts'
 import { Highlights, fontFor } from './highlights.ts'
-import { isLight } from './walls.ts'
+import { profileTheme } from './walls.ts'
 
 export const termTheme = (light: boolean): ITheme => ({
   background: '#00000000',
@@ -42,6 +43,22 @@ type Hooks = {
 const font = 'Cascadia Mono, Consolas, "SFMono-Regular", Menlo, "Microsoft YaHei UI", monospace'
 
 export class Tab {
+  alias = ''
+  tagColor = ''
+  pinned = false
+  detached = false
+  get badge() {
+    return {
+      alias: this.alias || undefined,
+      tagColor: this.tagColor || undefined,
+      pinned: this.pinned || undefined,
+    }
+  }
+  restoreBadge(value: { alias?: string; tagColor?: string; pinned?: boolean }) {
+    this.alias = value.alias || ''
+    this.tagColor = value.tagColor || ''
+    this.pinned = !!value.pinned
+  }
   id = uid()
   placeholder = false
   state: 'connecting' | 'ready' | 'ended' = 'connecting'
@@ -71,6 +88,7 @@ export class Tab {
   private heldTimer = 0
   private drain?: Promise<void>
   private drained?: () => void
+  private cancelCapture?: () => void
   constructor(
     public req: Connect,
     public host: Host,
@@ -92,6 +110,7 @@ export class Tab {
     return !fileOnly(this.host.protocol)
   }
   get title() {
+    if (this.alias) return this.alias
     return this.req.local ? shellName(this.req.shell) : this.host.name || this.host.host
   }
   get description() {
@@ -114,7 +133,7 @@ export class Tab {
       lineHeight: (s.lineHeight || 112) / 100,
       scrollback: s.history,
       cursorBlink: !!s.blink,
-      theme: termTheme(isLight(s)),
+      theme: termTheme(profileTheme(this.view, this.host, s)),
       cursorStyle: s.cursor || 'block',
       cursorInactiveStyle: 'outline',
       rightClickSelectsWord: false,
@@ -149,7 +168,7 @@ export class Tab {
     term.parser.registerOscHandler(52, () => true)
     term.parser.registerOscHandler(6315, () => true)
     term.onData((value) => {
-      if (this.state === 'ready') void attempt(() => this.write(value))
+      if (this.state === 'ready' && !this.detached) void attempt(() => this.write(value))
     })
     term.onKey(({ key, domEvent }) => {
       if (this.state === 'ready' && !domEvent.isComposing && domEvent.keyCode !== 229) this.hooks.mirror(key)
@@ -228,7 +247,7 @@ export class Tab {
   }
   update(s: Settings, zoom: number) {
     if (this.term) {
-      this.term.options.theme = termTheme(isLight(s))
+      this.term.options.theme = termTheme(profileTheme(this.view, this.host, s))
       this.term.options.scrollback = s.history
       this.term.options.fontFamily = fontFor(s, font)
       this.term.options.lineHeight = (s.lineHeight || 112) / 100
@@ -272,6 +291,7 @@ export class Tab {
   }
   ready(h: Host) {
     this.host = h
+    if (this.term) this.term.options.theme = termTheme(profileTheme(this.view, h, this.hooks.settings()))
     this.state = 'ready'
     this.readySince = Date.now()
     this.sendSize()
@@ -430,8 +450,38 @@ export class Tab {
     }
     return rows.join('\n').trimEnd()
   }
+  // This write callback is an ordered fence, even under sustained output.
+  // Do not use the text export here: VT attributes and cursor modes matter.
+  capture() {
+    const terminal = this.term!
+    this.flushOutput()
+    return new Promise<{ cols: number; rows: number; screen: string }>((resolve, reject) => {
+      this.cancelCapture = () => reject(Error('终端已关闭'))
+      terminal.write('', () => {
+        this.cancelCapture = undefined
+        const addon = new SerializeAddon()
+        try {
+          terminal.loadAddon(addon)
+          let screen = addon.serialize({ scrollback: 1000 })
+          if (screen.length > 900000) screen = addon.serialize({ scrollback: 80 })
+          resolve({ cols: terminal.cols, rows: terminal.rows, screen })
+        } catch (e) {
+          reject(e)
+        } finally {
+          addon.dispose()
+        }
+      })
+    })
+  }
+  mirrorSize(cols: number, rows: number) {
+    if (this.detached && !this.closed) {
+      this.flushOutput()
+      this.term?.resize(cols, rows)
+    }
+  }
   dispose() {
     this.closed = true
+    this.cancelCapture?.()
     clearTimeout(this.heldTimer)
     this.held.length = 0
     this.heldBytes = 0

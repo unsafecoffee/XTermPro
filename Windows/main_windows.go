@@ -37,13 +37,40 @@ type native struct {
 }
 
 func (n *native) context() context.Context { n.mu.RLock(); defer n.mu.RUnlock(); return n.ctx }
+func (n *native) openEditor(file string) (bool, error) {
+	name, err := wr.OpenFileDialog(n.context(), wr.OpenDialogOptions{
+		Title:   "选择已安装的编辑器 · 仅打开本地临时副本",
+		Filters: []wr.FileFilter{{DisplayName: "VS Code / Notepad++ / 记事本 / Sublime Text / Cursor", Pattern: "Code.exe;Code - Insiders.exe;notepad++.exe;notepad.exe;sublime_text.exe;Cursor.exe"}},
+	})
+	if err != nil || name == "" {
+		return false, err
+	}
+	if !filepath.IsAbs(name) || strings.HasPrefix(name, `\\`) {
+		return false, errors.New("请选择本机已安装的编辑器")
+	}
+	switch strings.ToLower(filepath.Base(name)) {
+	case "code.exe", "code - insiders.exe", "notepad++.exe", "notepad.exe", "sublime_text.exe", "cursor.exe":
+	default:
+		return false, errors.New("请选择 VS Code、Notepad++、记事本、Sublime Text 或 Cursor")
+	}
+	cmd := exec.Command(name, file)
+	cmd.Dir = filepath.Dir(name)
+	if err := cmd.Start(); err != nil {
+		return false, errors.New("未能打开编辑器，请确认安装路径")
+	}
+	go func() { _ = cmd.Wait() }()
+	return true, nil
+}
 func (n *native) pick(kind string) ([]string, error) {
 	opts := wr.OpenDialogOptions{Title: map[string]string{"files": "选择上传文件", "key": "选择 SSH 私钥", "csv": "导入服务器 CSV 或 Excel", "xtp": "选择 Mac 版 XTerm Pro 备份", "image": "选择终端背景"}[kind]}
 	switch kind {
 	case "files":
 		return wr.OpenMultipleFilesDialog(n.context(), opts)
-	case "folder", "destination", "panel":
+	case "folder", "destination", "panel", "xshell":
 		opts.Title = map[string]string{"panel": "选择本地面板的根目录", "folder": "选择要上传的目录", "destination": "选择下载目录的保存位置"}[kind]
+		if kind == "xshell" {
+			opts.Title = "选择 Xshell 会话目录（.xsh）"
+		}
 		dir, err := wr.OpenDirectoryDialog(n.context(), opts)
 		if dir == "" {
 			return nil, err
@@ -77,6 +104,10 @@ func (n *native) save(kind, suggestion string) (string, error) {
 	}
 	if kind == "export" {
 		opts.Filters = []wr.FileFilter{{DisplayName: "CSV", Pattern: "*.csv"}}
+	}
+	if kind == "xlsx" {
+		opts.Title = "导出执行结果"
+		opts.Filters = []wr.FileFilter{{DisplayName: "Excel 工作簿", Pattern: "*.xlsx"}}
 	}
 	if kind == "saveText" {
 		opts.Filters = []wr.FileFilter{{DisplayName: "Text", Pattern: "*.txt"}}
@@ -112,6 +143,10 @@ func (n *native) approveUpload(files []string, remote string) bool {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--terminal-window" {
+		_ = satelliteWindow()
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--self-test" {
 		check()
 		return
@@ -163,6 +198,10 @@ func start() error {
 	alerts := &alertIcon{}
 	defer alerts.close()
 	desk := &Desktop{notify: alerts.show, engine: broker, ui: ui, checkEnvironment: checkEnvironment, updates: u, startupWarning: warning}
+	desk.windows.launch = launchWindow
+	desk.editors.launch = ui.openEditor
+	defer desk.editors.shutdown()
+	desk.windows.cursor = mainDropPosition
 	messages := winopts.DefaultMessages()
 	messages.DownloadPage = "XTerm Pro 需要 Microsoft Edge WebView2 Runtime。是否打开微软官方下载页？请安装最新版后重新打开 XTerm Pro。\n运行库基线 "
 	messages.MissingRequirements = "请安装或更新 WebView2 Runtime"
@@ -183,7 +222,7 @@ func start() error {
 			}
 			return !message(fmt.Sprintf("退出并关闭 %d 个活动会话？\n正在运行的命令和文件传输将中断。", count), windows.MB_YESNO|windows.MB_ICONWARNING|windows.MB_DEFBUTTON2)
 		},
-		OnShutdown: func(context.Context) { broker.Shutdown() },
+		OnShutdown: func(context.Context) { desk.windows.shutdown(); broker.Shutdown() },
 		SingleInstanceLock: &options.SingleInstanceLock{UniqueId: "cf519118-0456-4358-842e-9273a127e6ef", OnSecondInstanceLaunch: func(options.SecondInstanceData) {
 			if ctx := ui.context(); ctx != nil {
 				wr.WindowUnminimise(ctx)

@@ -20,7 +20,8 @@ export function restoreSpace(api: Hooks, space: Space, connect: boolean) {
   const other = new Set(desk.all)
   const next = new Layout()
   const created: { tab: Tab; same: boolean }[] = []
-  const skipped = revive(next, space.layout, api.hosts(), (req, h, same) => {
+  const badges = new Map<Tab, Parameters<Tab['restoreBadge']>[0]>()
+  const skipped = revive(next, space.layout, api.hosts(), (req, h, same, saved) => {
     const open =
       same &&
       [...other].find(
@@ -37,15 +38,19 @@ export function restoreSpace(api: Hooks, space: Space, connect: boolean) {
       )
     if (open) {
       other.delete(open)
+      badges.set(open, saved)
       return open.id
     }
     const tab = api.make(req, h)
+    badges.set(tab, saved)
     created.push({ tab, same })
     return tab.id
   })
   if (!next.current) throw Error('此工作区中的会话均已删除')
   const keep = [...other].filter((t) => !t.placeholder)
-  if (keep.length + next.tabs.length > 128) throw Error('恢复后会超过 128 个标签，请先关闭部分标签')
+  if (desk.tabs.size - desk.all.length + keep.length + next.tabs.length > 128)
+    throw Error('恢复后会超过 128 个标签，请先关闭部分标签')
+  for (const [tab, badge] of badges) tab.restoreBadge(badge)
   api.before()
   next.current.tabs.push(...keep.map((t) => t.id))
   for (const t of other)

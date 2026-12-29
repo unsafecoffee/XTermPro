@@ -19,6 +19,9 @@ type WindowLayout struct {
 	Tabs   []WindowTab `json:"tabs"`
 }
 type WindowTab struct {
+	Alias      string `json:"alias,omitempty"`
+	Pinned     bool   `json:"pinned,omitempty"`
+	TagColor   string `json:"tagColor,omitempty"`
 	Profile    string `json:"profile,omitempty"`
 	Shell      string `json:"shell,omitempty"`
 	Host       string `json:"host,omitempty"`
@@ -44,11 +47,14 @@ func (w WindowLayout) valid() bool {
 		return false
 	}
 	for _, t := range w.Tabs {
+		if !validText(t.Alias) || len(t.Alias) > 256 || (t.TagColor != "" && !colorHex.MatchString(t.TagColor)) {
+			return false
+		}
 		if t.Shell != "" {
 			if t.Shell != "cmd" && t.Shell != "powershell" && t.Shell != "pwsh" {
 				return false
 			}
-			if t != (WindowTab{Shell: t.Shell}) {
+			if t != (WindowTab{Shell: t.Shell, Alias: t.Alias, Pinned: t.Pinned, TagColor: t.TagColor}) {
 				return false
 			}
 		} else {

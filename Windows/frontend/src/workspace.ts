@@ -4,22 +4,29 @@ import type { Tab } from './terminal.ts'
 import { toast } from './ui.ts'
 
 type WindowTab = Partial<Pick<Host, 'host' | 'protocol' | 'port' | 'user' | 'credential'>> & {
+  alias?: string
+  pinned?: boolean
+  tagColor?: string
   profile?: string
   shell?: string
 }
 type Node = { axis: 'x' | 'y'; ratio: number; a: Node; b: Node } | { tabs: number[]; current: number }
 export type SavedLayout = { tabs: WindowTab[]; root: Node | null; active: number }
-export function saveLayout(layout: Layout, tabs: Map<string, Pick<Tab, 'req' | 'host'>>): SavedLayout {
+export function saveLayout(
+  layout: Layout,
+  tabs: Map<string, Pick<Tab, 'req' | 'host'> & Partial<Pick<Tab, 'badge' | 'detached'>>>,
+): SavedLayout {
   const list: WindowTab[] = []
   const indexes = new Map<string, number>()
   const add = (id: string) => {
-    const { req, host: h } = tabs.get(id)!
+    const { req, host: h, badge } = tabs.get(id)!
     indexes.set(id, list.length)
     return (
       list.push(
         req.local
-          ? { shell: req.shell || 'powershell' }
+          ? { ...badge, shell: req.shell || 'powershell' }
           : {
+              ...badge,
               profile: h.id || req.profile || '',
               host: h.host,
               user: h.user,
@@ -34,7 +41,18 @@ export function saveLayout(layout: Layout, tabs: Map<string, Pick<Tab, 'req' | '
     v.type === 'split'
       ? { axis: v.axis, ratio: v.ratio, a: node(v.a), b: node(v.b) }
       : { tabs: v.tabs.map(add), current: indexes.get(v.current)! }
-  const root = layout.root && node(layout.root)
+  let root = layout.root && node(layout.root)
+  // Separate windows are restored as ordinary tabs, even when all tabs are out.
+  for (const [id, t] of tabs)
+    if (t.detached && !indexes.has(id)) {
+      const index = add(id)
+      if (!root) root = { tabs: [index], current: index }
+      else {
+        let first: Node = root
+        while ('axis' in first) first = first.a
+        first.tabs.push(index)
+      }
+    }
   return { root, tabs: list, active: indexes.get(layout.active) ?? 0 }
 }
 
@@ -44,7 +62,7 @@ export function revive(
   layout: Layout,
   w: SavedLayout,
   hosts: Host[],
-  make: (r: Connect, h: Host, allow: boolean) => string,
+  make: (r: Connect, h: Host, allow: boolean, saved: WindowTab) => string,
 ) {
   const profiles = new Map(hosts.map((h) => [h.id, h]))
   const ids = w.tabs.map((saved) => {
@@ -53,6 +71,7 @@ export function revive(
         { local: true, shell: saved.shell },
         { ...blankHost(), name: shellName(saved.shell), protocol: 'local' },
         true,
+        saved,
       )
     if (saved.profile) {
       const h = profiles.get(saved.profile)
@@ -63,7 +82,7 @@ export function revive(
         h.port === saved.port &&
         h.protocol === saved.protocol &&
         h.credential === (saved.credential || '')
-      return make({ profile: h.id }, h, same)
+      return make({ profile: h.id }, h, same, saved)
     }
     const h = {
       ...blankHost(),
@@ -74,7 +93,7 @@ export function revive(
       name: saved.host!,
       credential: saved.credential || '',
     }
-    return make({ host: h, choice: h.credential || 'independent' }, h, true)
+    return make({ host: h, choice: h.credential || 'independent' }, h, true, saved)
   })
   let n = 0
   const build = (v: Node): Branch | null => {

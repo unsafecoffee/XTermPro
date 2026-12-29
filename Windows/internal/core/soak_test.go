@@ -69,7 +69,7 @@ func TestOutputSoak(t *testing.T) {
 	must(t, s.Preferences(opts, nil))
 	b := NewBroker(s)
 	defer b.Shutdown()
-	const active = 20
+	const active = 30
 	streams := make([]*endpoint, active)
 	fixtures := s.Snapshot().Hosts
 	for i := range streams {

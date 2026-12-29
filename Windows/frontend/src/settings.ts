@@ -33,24 +33,7 @@ const groups: [string, Glyph][] = [
   ['日志与回放', 'log'],
   ['监控与告警', 'activity'],
 ]
-export const shortcuts = [
-  ['快速连接', 'Ctrl L'],
-  ['本地终端', 'Ctrl T'],
-  ['新建远程会话', 'Ctrl N'],
-  ['切换标签', 'Ctrl Tab'],
-  ['关闭标签', 'Ctrl W'],
-  ['复制选中内容', 'Ctrl Shift C'],
-  ['粘贴', 'Ctrl Shift V'],
-  ['查找终端内容', 'Ctrl Shift F'],
-  ['放大 / 缩小', 'Ctrl 滚轮'],
-  ['还原字号', 'Ctrl 0'],
-  ['打开设置', 'Ctrl ,'],
-  ['聚焦命令输入栏', 'Ctrl Shift E'],
-  ['停止同步输入', 'Ctrl Shift Y'],
-  ['输入栏按前缀翻历史', 'PageUp PageDown'],
-  ['输入栏逐条翻历史', '↑ ↓'],
-  ['滚动终端输出', 'Shift PageUp / PageDown'],
-]
+import { keyEditor } from './keys.ts'
 export function keycaps(keys: string) {
   return keys
     .split(' ')
@@ -234,13 +217,13 @@ export class Preferences {
           s.commands
             .map(
               (cmd, i) =>
-                `<div class="command-row">${textField(cmd.name, 'commandname', '名称', `data-i="${i}"`)}<textarea data-i="${i}" name="commandtext" placeholder="要发送的命令" rows="1" spellcheck="false">${esc(cmd.text)}</textarea>${tool('remove', 'trash', '删除快捷命令', 'red')}</div>`,
+                `<div class="command-row">${textField(cmd.group || '', 'commandgroup', '分组', `list="cmdGroups" maxlength="32" data-i="${i}"`)}${textField(cmd.name, 'commandname', '名称', `data-i="${i}"`)}<textarea data-i="${i}" name="commandtext" placeholder="要发送的命令" rows="1" spellcheck="false">${esc(cmd.text)}</textarea><div>${tool('earlier', 'back', '上移') + tool('later', 'chevron', '下移') + tool('remove', 'trash', '删除快捷命令', 'red')}</div></div>`,
             )
             .join('')
         pane.innerHTML =
           card(
             '快捷命令',
-            `<div id="rows">${rows()}</div>${action('new', 'plus', '添加命令', 'secondary')}`,
+            `<datalist id="cmdGroups">${[...new Set(s.commands.map((c) => c.group).filter(Boolean))].map((g) => `<option value="${esc(g)}"></option>`).join('')}</datalist><div id="rows">${rows()}</div>${action('new', 'plus', '添加命令', 'secondary')}`,
           ) +
           note(
             '用双花括号设置参数，例如 tail -n {{行数}} {{日志路径}}。点击快捷命令会先询问参数，核对后按 Enter 发送。',
@@ -250,6 +233,19 @@ export class Preferences {
           s.commands.push({ name: '', text: '' })
           this.render()
           $$('.command-row input', pane).at(-1)?.focus()
+        }
+        for (const dir of [-1, 1]) {
+          const selector = dir < 0 ? '[data-action=earlier]' : '[data-action=later]'
+          $$<HTMLButtonElement>(selector, pane).forEach((btn, i) => {
+            const target = i + dir
+            btn.disabled = !s.commands[target]
+            btn.onclick = () => {
+              const [item] = s.commands.splice(i, 1)
+              s.commands.splice(target, 0, item)
+              this.render()
+              $$(selector, pane)[target].focus()
+            }
+          })
         }
         $$('[data-action=remove]', pane).forEach(
           (btn, i) =>
@@ -327,10 +323,23 @@ export class Preferences {
         break
       }
       case 5:
-        pane.innerHTML = card(
-          'Windows 快捷键',
-          shortcuts.map(([label, keys]) => setting(label, `<div>${keycaps(keys)}</div>`)).join(''),
-        )
+        pane.innerHTML =
+          card(
+            'Windows 快捷键',
+            `<div class="p5-row key-hint"><small>点按键位，再按 Ctrl 组合键。Esc 取消，退格键清除。</small><span class="stretch"></span>${action('resetKeys', 'refresh', '恢复全部默认', 'secondary')}</div><div id="keyRows"></div>`,
+          ) +
+          card(
+            '其他操作',
+            [
+              ['放大 / 缩小', 'Ctrl 滚轮'],
+              ['输入栏按前缀翻历史', 'PageUp PageDown'],
+              ['输入栏逐条翻历史', '↑ ↓'],
+              ['滚动终端输出', 'Shift PageUp / PageDown'],
+            ]
+              .map(([label, keys]) => setting(label, `<div>${keycaps(keys)}</div>`))
+              .join(''),
+          )
+        keyEditor(pane, s)
         break
       case 6:
         renderBackup(
@@ -410,6 +419,12 @@ export class Preferences {
                 s.monitorEvery || 5,
               ),
             ) +
+              toggle(
+                'monitorBar',
+                '终端底部显示资源用量',
+                !!s.monitorBar,
+                '只采样当前可见的 SSH 会话。点击状态栏查看进程、磁盘和网络。',
+              ) +
               toggle(
                 'monitorBackground',
                 '离开监控页后继续采样',
@@ -505,11 +520,13 @@ export class Preferences {
     pane.oninput = (ev) => {
       const input = ev.target as HTMLInputElement
       const key = input.name
-      if (key === 'monitorBackground' || key === 'monitorNotify') s[key] = input.checked
+      if (key === 'monitorBar' || key === 'monitorBackground' || key === 'monitorNotify')
+        s[key] = input.checked
       else if (key === 'monitorEvery') s.monitorEvery = Number(input.value)
       else if (key === 'cursor') s.cursor = input.value as Settings['cursor']
       else if (key === 'font') s.font = input.value
       else if (key === 'blink') s.blink = input.checked
+      else if (key === 'commandgroup') s.commands[Number(input.dataset.i)].group = input.value.trim()
       else if (key === 'commandname' || key === 'commandtext') {
         s.commands[Number(input.dataset.i)][key === 'commandname' ? 'name' : 'text'] = input.value
       } else if (key === 'shell' || key === 'wordPattern' || key === 'startup' || key === 'updateTrack')

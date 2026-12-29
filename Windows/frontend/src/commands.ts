@@ -276,7 +276,62 @@ export class Composer {
     const el = $('#snippets')
     el.innerHTML = `<button class="cmd-title">${icon('layers')}快捷命令${icon('chevron')}</button><i></i>
       <div>${s.commands.map((v, i) => `<button class="chip" title="${esc(v.text)}">${icon((['disk', 'ram', 'cpu', 'logs'] as const)[i] || 'terminal')}${esc(v.name)}</button>`).join('')}${tool('new', 'plus', '管理快捷命令')}</div>`
-    $('.cmd-title', el).onclick = $('[data-action=new]', el).onclick = this.manage
+    $('[data-action=new]', el).onclick = this.manage
+    $('.cmd-title', el).title = '按名称、命令内容或分组查找'
+    $('.cmd-title', el).onclick = () =>
+      void attempt(async () => {
+        const groups = [...new Set(s.commands.map((v) => v.group || '未分组'))]
+        let index = -1
+        let manage = false
+        await modal({
+          title: '快捷命令',
+          icon: 'layers',
+          width: 600,
+          only: true,
+          accept: '管理命令',
+          body: `<div class="p5-row cmd-filter">${textField('', 'filterCmd', '搜索名称或命令内容')}<select name="cmdGroup"><option value="">全部分组</option>${groups.map((g) => `<option>${esc(g)}</option>`).join('')}</select></div><div id="commandChoices"></div>`,
+          init: (f, done) => {
+            const filter = $<HTMLInputElement>('[name=filterCmd]', f),
+              group = $<HTMLSelectElement>('[name=cmdGroup]', f)
+            const list = $('#commandChoices', f)
+            const show = () => {
+              const q = filter.value.trim().toLowerCase()
+              list.innerHTML =
+                s.commands
+                  .map((v, i) => {
+                    const g = v.group || '未分组'
+                    if (
+                      (group.value && group.value !== g) ||
+                      !(g + ' ' + v.name + ' ' + v.text).toLowerCase().includes(q)
+                    )
+                      return ''
+                    return `<button type="button" data-cmd="${i}"><strong>${esc(v.name)}</strong><small>${esc(g)}</small><code>${esc(v.text)}</code></button>`
+                  })
+                  .join('') || '<p class="p5-hint">没有匹配项</p>'
+              $$('[data-cmd]', list).forEach(
+                (btn) =>
+                  (btn.onclick = () => {
+                    index = Number(btn.dataset.cmd)
+                    done(false)
+                  }),
+              )
+            }
+            filter.oninput = group.onchange = show
+            filter.onkeydown = (e) => {
+              if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault()
+                $('[data-cmd]', list)?.click()
+              }
+            }
+            show()
+          },
+          save: () => {
+            manage = true
+          },
+        })
+        if (manage) this.manage()
+        else if (index >= 0) $$('.chip', el)[index]?.click()
+      })
     $$('.chip', el).forEach(
       (button, i) =>
         (button.onclick = () =>

@@ -25,6 +25,8 @@ type dialogs interface {
 }
 
 type Desktop struct {
+	editors          editSessions
+	windows          windowPool
 	local            localPanel
 	notify           func(string) error
 	engine           *core.Broker
@@ -35,12 +37,15 @@ type Desktop struct {
 	pending          []byte
 	importMu         sync.Mutex
 	archive          *core.MacImport
+	xarchive         *core.XImport
 	backup           backupDialog
 	checkEnvironment func() (string, bool)
 	checking         sync.Mutex
 }
 
 type request struct {
+	Items         []selectedItem    `json:"items"`
+	Results       []core.Execution  `json:"results"`
 	Forward       core.Forward      `json:"forward"`
 	Lines         []string          `json:"lines"`
 	Changes       core.HostChanges  `json:"changes"`
@@ -68,10 +73,20 @@ type request struct {
 	Paths         []string          `json:"paths"`
 }
 
-func (a *Desktop) Poll() []core.Frame { return a.engine.Poll() }
+func (a *Desktop) Poll() []core.Frame {
+	frames := a.engine.Poll()
+	a.windows.mirror(frames)
+	return frames
+}
 func (a *Desktop) Call(action, raw string) (any, error) {
 	var r request
-	if len(raw) > 8<<20 {
+	limit := 8 << 20
+	// 128 hosts x two 32 KiB streams. Allow for JSON escape sequences
+	// (e.g. ANSI controls) plus labels, without raising other RPC limits.
+	if action == "saveRun" {
+		limit = 52 << 20
+	}
+	if len(raw) > limit {
 		return nil, errors.New("请求过长")
 	}
 	if e := json.Unmarshal([]byte(raw), &r); e != nil {
@@ -79,6 +94,58 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 	}
 	b, s := a.engine, a.engine.Store
 	switch action {
+	case "windowOpen":
+		return nil, a.windows.start(b, r.ID, r.Revision)
+	case "windowInit", "windowClose":
+		if action == "windowInit" && r.Kind == "custom" {
+			if picture, err := a.Call("image", "{}"); err == nil {
+				var initial map[string]json.RawMessage
+				if json.Unmarshal([]byte(r.Text), &initial) == nil && initial != nil {
+					initial["custom"], _ = json.Marshal(picture)
+					payload, _ := json.Marshal(initial)
+					r.Text = string(payload)
+				}
+			}
+		}
+		return nil, a.windows.update(r.ID, r.Revision, action, r.Text)
+	case "pickX", "importX", "discardX":
+		a.importMu.Lock()
+		defer a.importMu.Unlock()
+		if action == "pickX" {
+			a.xarchive = nil
+			dirs, e := a.ui.pick("xshell")
+			if e != nil || len(dirs) == 0 || dirs[0] == "" {
+				return nil, e
+			}
+			a.xarchive, e = s.PreviewX(dirs[0])
+			return a.xarchive, e
+		}
+		if action == "discardX" {
+			if a.xarchive != nil && a.xarchive.ID == r.ID {
+				a.xarchive = nil
+			}
+			return nil, nil
+		}
+		added, e := a.xarchive.Apply(s, r.ID, r.Targets, r.Name)
+		if e == nil {
+			a.xarchive = nil
+		}
+		return added, e
+	case "runSelected":
+		return nil, b.RunSelected(r.ID, r.Targets, r.Text, r.Rows)
+	case "stopRun":
+		b.StopRun(r.ID)
+		return nil, nil
+	case "saveRun":
+		report, err := core.ExecutionWorkbook(r.Results)
+		if err != nil {
+			return false, err
+		}
+		file, err := a.ui.save("xlsx", "XTerm-Pro-"+time.Now().Format("20060102-150405")+"-results.xlsx")
+		if err != nil || file == "" {
+			return false, err
+		}
+		return true, core.AtomicWrite(file, report)
 	case "updateState", "checkUpdate", "dailyUpdate", "downloadUpdate", "showUpdate", "installUpdate":
 		u := a.updates
 		if u == nil {
@@ -196,10 +263,16 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 		return nil, b.StopForward(r.Name)
 	case "stats":
 		return b.Stats(r.ID)
+	case "resources":
+		return b.Resources(r.ID)
 	case "cwd":
 		return b.WorkingDirectory(r.ID, r.Dir)
 	case "list":
 		return b.List(r.ID, r.Dir)
+	case "searchFiles":
+		return b.SearchRemote(r.ID, r.Dir, r.Name)
+	case "panelUp", "panelDown":
+		return a.panelBatch(r, action == "panelUp")
 	case "bookmarks":
 		return b.Bookmarks(r.ID, r.Dir, r.Kind)
 	case "localPanel":
@@ -224,6 +297,13 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 		return nil, b.Retry(r.ID, r.Name, action == "discardJob")
 	case "readText", "saveRemoteText":
 		return b.EditText(r.ID, r.Dir, r.Name, r.Revision, r.Text, action == "saveRemoteText")
+	case "editOutside":
+		return a.editors.open(r.Name, r.Text)
+	case "readOutside":
+		return a.editors.read(r.ID)
+	case "dropOutside":
+		a.editors.forget(r.ID)
+		return nil, nil
 	case "upload":
 		return a.upload(r)
 	case "download":

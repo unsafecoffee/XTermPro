@@ -1,13 +1,14 @@
 import { call, bytes, type Directory, type Entry } from './api.ts'
 import { $, attempt, esc, icon, tool, toast, popup, modal, field, textField } from './ui.ts'
 import type { Tab } from './terminal.ts'
+import { fileGrid, fileTick } from './filegrid.ts'
 
 type LocalView = Directory & { revision: string; canUp: boolean }
 export class LocalBrowser {
   view?: LocalView
   private queue = Promise.resolve()
-  private upload?: (name: string, revision: string) => Promise<void>
-  mount(upload: (name: string, revision: string) => Promise<void>) {
+  private upload?: (items: Entry[], revision: string) => Promise<void>
+  mount(upload: (items: Entry[], revision: string) => Promise<void>) {
     this.upload = upload
     const toggle = $('#localToggle')
     toggle.onclick = () => void this.navigate(this.view ? 'close' : 'pick')
@@ -56,34 +57,34 @@ export class LocalBrowser {
     up.disabled = !v.canUp
     up.onclick = () => void this.navigate('up')
     $('[data-action=reloadLocal]', root).onclick = () => void this.navigate('refresh')
-    let i = 0
     const more = () => {
+      if (!v.entries.length) {
+        rows.innerHTML = '<div class="empty-folder">空目录 · 可从右侧下载文件</div>'
+        return
+      }
+      let i = rows.childElementCount
       const list = v.entries.slice(i, i + 120)
       rows.insertAdjacentHTML(
         'beforeend',
         list
           .map(
-            (e) => `<div class="local-row" data-index="${i++}">
+            (e) => `<div class="local-row" draggable="${!e.link}" data-index="${i++}">${fileTick(e)}
        <button type="button" data-action="enter" title="${esc(e.name)}" ${e.link ? 'disabled' : ''}>${icon(e.link ? 'move' : e.dir ? 'folder' : 'file')}<span>${esc(e.name)}</span></button>
        <small>${e.dir ? '' : bytes(e.size)}</small>${e.link ? '' : tool('push', 'right', e.dir ? '上传此目录' : '上传此文件')}</div>`,
           )
           .join(''),
       )
     }
-    if (!v.entries.length) rows.innerHTML = '<div class="empty-folder">空目录 · 可从右侧下载文件</div>'
-    else more()
     const scroll = $('.local-grid', root)
-    scroll.onscroll = () => {
-      if (scroll.scrollTop + scroll.clientHeight > scroll.scrollHeight - 180 && i < v.entries.length) more()
-    }
+    fileGrid('local', scroll, rows, v.entries, more, { transfer: (items) => this.upload!(items, v.revision) })
     rows.onclick = (e) => {
       const b = (e.target as Element).closest<HTMLElement>('[data-action]')
       if (!b || this.view !== v) return
       const file = v.entries[Number(b.closest<HTMLElement>('[data-index]')?.dataset.index)]
       if (!file || file.link) return
-      if (b.dataset.action === 'push') void attempt(() => this.upload!(file.name, v.revision))
+      if (b.dataset.action === 'push') void attempt(() => this.upload!([file], v.revision))
       else if (file.dir) void this.navigate('enter', file.name)
-      else if (e.detail === 2) void attempt(() => this.upload!(file.name, v.revision))
+      else if (e.detail === 2) void attempt(() => this.upload!([file], v.revision))
     }
   }
 }

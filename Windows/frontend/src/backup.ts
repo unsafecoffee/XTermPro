@@ -2,6 +2,11 @@ import { call, type Snapshot } from './api.ts'
 import { $, action, attempt, esc, field, icon, modal, note, toast, toggle } from './ui.ts'
 
 type Preview = {
+  spaces: number
+  forwards: number
+  bookmarks: number
+  groups: number
+  ignored: number
   created: number
   hosts: number
   skipped: number
@@ -32,7 +37,7 @@ export function renderBackup(pane: HTMLElement, data: Snapshot, restored: Restor
     ])}
     </div>
     <div class="card backup-actions">
-      <div>${icon('save')}<div><h3>创建加密备份</h3><p>将会话、公共凭据、偏好设置和当前背景保存为 .xtpw 文件，可选包含登录密码。</p></div>
+      <div>${icon('save')}<div><h3>创建加密备份</h3><p>备份会话、分组、工作区、收藏目录、转发规则、公共凭据、偏好和背景，可选包含登录密码。</p></div>
       ${action('backup', 'lock', '创建备份', 'primary')}</div>
       <div>${icon('reset')}<div><h3>从备份恢复</h3><p>先预览再合并。已有会话和登录密码保持不变，可单独选择是否还原偏好设置。</p></div>
       ${action('restore', 'open', '选择备份', 'secondary')}</div>
@@ -121,6 +126,8 @@ async function restoreBackup(restored: Restored, dirty: () => boolean) {
     )
       return
     const messages = [
+      p.ignored ? `另跳过 ${p.ignored} 项重复、已失效或超出数量限制的配置。` : '',
+      p.forwards ? '转发规则恢复后需手动启动。' : '',
       '相同地址、端口、协议和用户名的会话会跳过。已有密码、指纹和活动连接保持不变。',
       p.unlinked ? `有 ${p.unlinked} 个会话的凭据同名，已改为独立登录，请重新指定凭据。` : '',
       p.keys ? `有 ${p.keys} 项使用私钥，需要重新选择密钥文件。` : '',
@@ -138,6 +145,10 @@ async function restoreBackup(restored: Restored, dirty: () => boolean) {
           ['跳过会话', p.skipped],
           ['新增凭据', p.credentials],
           ['登录密码', p.passwords],
+          ['工作区', p.spaces],
+          ['目录收藏', p.bookmarks],
+          ['转发规则', p.forwards],
+          ['分组', p.groups],
         ])}</div>` +
         note(messages.join(' ')) +
         toggle(

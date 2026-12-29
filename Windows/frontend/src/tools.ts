@@ -6,6 +6,7 @@ import { confirmBox } from './ui.ts'
 import { recordings } from './recordings.ts'
 
 import { LocalBrowser, RemoteLocations, permissions } from './browse.ts'
+import { fileGrid, fileTick, searchFiles } from './filegrid.ts'
 import { Monitor } from './monitor.ts'
 import type { Settings } from './api.ts'
 export type Page = 'sessionView' | 'transfer' | 'monitor' | 'logs'
@@ -32,6 +33,7 @@ export class Panels {
   private fileList?: Directory
   private conflict = 'rename'
   private refreshJobs = 0
+  private refreshDownloads = 0
   constructor(private hooks: ToolHooks) {
     this.metrics = new Monitor({ ...hooks, configure: hooks.monitorSettings })
     window.runtime.OnFileDrop((x, y, paths) => {
@@ -63,8 +65,18 @@ export class Panels {
     this.metrics.show(false)
     ++this.refreshID
   }
+  meter() {
+    this.metrics.drawMeter()
+  }
+  private previousTab = ''
+  activate() {
+    const id = this.hooks.current()?.id || ''
+    if (id === this.previousTab) return
+    this.previousTab = id
+    this.metrics.refresh()
+  }
   show(page: Page) {
-    this.metrics.show(page === 'monitor')
+    this.metrics.show(page === 'monitor', page === 'sessionView')
     ++this.refreshID
     if (page === 'transfer') {
       const t = this.hooks.current()
@@ -73,9 +85,9 @@ export class Panels {
     }
     if (page === 'logs') this.logs()
   }
-  exited(id: string) {
+  exited(...ids: string[]) {
     this.metrics.refresh()
-    if (this.hooks.page() === 'transfer' && this.activeFile === id) this.files()
+    if (this.hooks.page() === 'transfer' && ids.includes(this.activeFile)) this.files()
   }
   connected(t: Tab) {
     this.metrics.refresh()
@@ -107,11 +119,11 @@ export class Panels {
         ${tool('places', 'star', '目录收藏和最近访问')}${tool('cwd', 'terminal', '跟随终端目录')}${tool('refresh', 'refresh', '刷新')}${tool('folder', 'addFolder', '新建目录')}</form>
       <div class="remote-grid"></div></section></div>
       <div class="transfer-status"><span id="fileCount"></span><span>双击编辑文本 · 支持拖入目录</span>${conflictMenu(this.conflict)}</div><div id="jobs"></div>`
-    this.local.mount(async (name, revision) => {
+    this.local.mount(async (items, revision) => {
       if (!this.fileList || this.activeFile !== t.id) throw Error('请先打开远端目录')
-      await call('localUpload', {
+      await call('panelUp', {
         id: t.id,
-        name,
+        items,
         revision,
         dir: this.fileList.path,
         conflict: this.conflict,
@@ -148,11 +160,12 @@ export class Panels {
     this.jobs()
     void this.list(t, t.fileDir, !t.fileDir && t.host.protocol === 'ssh' ? 'initial' : 'explicit')
   }
-  private async list(t: Tab, dir: string, mode: 'initial' | 'follow' | 'explicit' = 'explicit') {
+  private async list(t: Tab, dir: string, mode: 'initial' | 'follow' | 'explicit' = 'explicit', reveal = '') {
     const k = ++this.refreshID
     const root = $('.remote-grid'),
       path = $<HTMLInputElement>('#path')
     this.fileList = undefined
+    $('.file-actions', root.parentElement!)?.remove()
     path.value = dir
     root.innerHTML = '<div class="loading">正在读取远端目录…</div>'
     try {
@@ -173,25 +186,67 @@ export class Panels {
       root.innerHTML = `<div class="file-head file-line"><span>名称</span><span>大小</span><span>修改时间</span><span></span></div><div id="entries"></div>`
       const entries = $('#entries', root)
       const rows = value.entries
-      let index = 0
       const more = () => {
+        if (!rows.length) {
+          entries.innerHTML = `<div class="empty-folder">${icon('folder')}空目录 · 可将文件拖到这里上传</div>`
+          return
+        }
+        let index = entries.childElementCount
         const stop = Math.min(index + 150, rows.length)
         let html = ''
         while (index < stop) {
           const i = index++,
             entry = rows[i]
-          html += `<div class="file-line file-row" data-index="${i}">
+          html += `<div class="file-line file-row" draggable="${!entry.link}" data-index="${i}">
           <button data-action="open" title="${esc(entry.name)}">${icon(entry.dir ? 'folder' : entry.link ? 'move' : 'file')}<span>${esc(entry.name)}</span></button>
           <span>${entry.dir ? '—' : bytes(entry.size)}</span><span>${entry.modified > 0 ? new Date(entry.modified).toLocaleString('zh-CN', { hour12: false }) : '—'}</span>
-          <div>${entry.mode && !entry.link ? tool('chmod', 'lock', '修改权限 · ' + entry.mode) : ''}${tool('rename', 'move', '重命名')}${entry.link ? '' : (entry.dir ? tool('open', 'open', '打开目录') : tool('edit', 'edit', '编辑文本')) + tool('download', 'down', entry.dir ? '下载整个目录' : '下载到本机')}</div></div>`
+          <div>${entry.mode && !entry.link ? tool('chmod', 'lock', '修改权限 · ' + entry.mode) : ''}${tool('rename', 'move', '重命名')}${entry.link ? '' : (entry.dir ? tool('open', 'open', '打开目录') : tool('edit', 'edit', '编辑文本')) + tool('download', 'down', entry.dir ? '下载整个目录' : '下载到本机')}</div>${fileTick(entry)}</div>`
         }
         entries.insertAdjacentHTML('beforeend', html)
       }
-      if (!rows.length)
-        entries.innerHTML = `<div class="empty-folder">${icon('folder')}空目录 · 可将文件拖到这里上传</div>`
-      else more()
-      root.onscroll = () => {
-        if (root.scrollTop + root.clientHeight > root.scrollHeight - 220 && index < rows.length) more()
+      fileGrid('remote', root, entries, rows, more, {
+        search: () =>
+          searchFiles(t.id, value.path, (path, name) => {
+            if (k === this.refreshID) void this.list(t, path, 'explicit', name)
+          }),
+        edit: async (items) => {
+          if (
+            (await editRemote(
+              t,
+              items.map((v) => v.name),
+            )) &&
+            k === this.refreshID
+          )
+            await this.list(t, value.path)
+        },
+        transfer: async (items) => {
+          if (k !== this.refreshID || this.activeFile !== t.id) throw Error('远端目录已改变，请重新选择')
+          const revision = this.local.view?.revision || '',
+            conflict = this.conflict
+          if (
+            conflict === 'replace' &&
+            !(await confirmBox(
+              '覆盖本地同名文件？',
+              '将下载 ' + items.length + ' 项。目录中的其他文件会保留。',
+              '继续',
+              true,
+            ))
+          )
+            return
+          await call('panelDown', { id: t.id, items, dir: value.path, revision, conflict })
+        },
+      })
+      if (reveal) {
+        const at = rows.findIndex((item) => item.name === reveal)
+        if (at > 149) {
+          const row = rows.splice(at, 1)[0]
+          rows.unshift(row)
+          entries.replaceChildren()
+          more()
+        }
+        const hit = entries.children[at > 149 ? 0 : at]
+        hit?.classList.add('picked')
+        hit?.scrollIntoView({ block: 'center' })
       }
       const edit = async (name: string) => {
         if ((await editRemote(t, name)) && k === this.refreshID) await this.list(t, dir || value.path)
@@ -288,7 +343,12 @@ export class Panels {
     }
     if (this.hooks.page() !== 'transfer') return
     this.jobs(j)
-    if (j.direction === 'down' && j.status === 'done' && this.local.view) void this.local.navigate('refresh')
+    if (j.direction === 'down' && j.status === 'done' && this.local.view) {
+      clearTimeout(this.refreshDownloads)
+      this.refreshDownloads = window.setTimeout(() => {
+        if (this.hooks.page() === 'transfer' && this.local.view) void this.local.navigate('refresh')
+      }, 100)
+    }
     const t = this.tab(j.session)
     if (t && t.id === this.activeFile && j.status === 'done' && j.direction === 'up') {
       clearTimeout(this.refreshJobs)

@@ -152,7 +152,7 @@
   position: relative;
   background: var(--terminal);
 }
-.pane-body:before {
+.tab-view:before {
   content: '';
   position: absolute;
   inset: 0;
@@ -161,6 +161,7 @@
   pointer-events: none;
 }
 .tab-view {
+  background: var(--terminal);
   position: absolute;
   inset: 0;
   isolation: isolate;

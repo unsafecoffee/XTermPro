@@ -50,6 +50,7 @@ type copyPlan struct {
 }
 type job struct {
 	Transfer
+	renamed     string // second destination reserved under Broker.mu while auto-renaming
 	ctx         context.Context
 	stop        context.CancelFunc
 	tab         *endpoint
@@ -166,7 +167,7 @@ func (b *Broker) Queue(reqs []CopyRequest) ([]string, error) {
 		return nil, errors.New("传输队列已满，请完成或移除部分任务")
 	}
 	for _, v := range b.jobs {
-		if keys[v.plan.key] {
+		if keys[v.plan.key] || keys[v.renamed] {
 			return nil, errors.New("此目标已有任务在运行")
 		}
 	}

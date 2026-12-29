@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { preview4 } from './preview4.mjs'
+import { windowTest, filesTest, checksTest, extrasTest } from './preview5.mjs'
 import net from 'node:net'
 import { execFileSync } from 'node:child_process'
 const { XTP_UI_URL: url, XTP_UI_TOKEN: token, XTP_UI_DIR: dir } = process.env
@@ -19,11 +20,12 @@ const browser = await engine.launch({
   args: engine === chromium ? ['--run-all-compositor-stages-before-draw'] : [],
   env: { ...process.env, HOME: home, CFFIXED_USER_HOME: home },
 })
-const page = await browser.newPage({
+const ctx = await browser.newContext({
   viewport: { width: 1400, height: 875 },
   deviceScaleFactor: 1,
   locale: 'zh-CN',
 })
+const page = await ctx.newPage()
 page.setDefaultTimeout(6000)
 const errors = []
 page.on('pageerror', (e) => {
@@ -54,13 +56,17 @@ const setup = (session) => {
     return reply.data
   }
   let clipboard = ''
-  window.wailsbindings = JSON.stringify({ main: { Desktop: { Call: {}, Poll: {} } } })
+  window.wailsbindings = JSON.stringify({
+    main: { [location.search === '?aux' ? 'Satellite' : 'Desktop']: { Call: {}, Poll: {} } },
+  })
   window.WailsInvoke = async (message) => {
     if (!message.startsWith('C')) return
     const { name, args = [], callbackID: callbackid } = JSON.parse(message.slice(1))
     let result, error
     try {
       if (name === 'main.Desktop.Poll') result = await invoke('poll')
+      else if (name === 'main.Satellite.Poll') result = await invoke('aux-poll')
+      else if (name === 'main.Satellite.Call') result = await invoke('aux-' + args[0], args[1])
       else if (name === 'main.Desktop.Call') result = await invoke(...args)
       else if (name === ':wails:ClipboardGetText') result = clipboard
       else if (name === ':wails:ClipboardSetText') {
@@ -73,7 +79,7 @@ const setup = (session) => {
     window.wails.Callback(JSON.stringify({ callbackid, result, error }))
   }
 }
-await page.addInitScript({
+await page.context().addInitScript({
   content:
     '(' +
     setup.toString() +
@@ -136,6 +142,7 @@ try {
   await shot('02-local')
   assert.equal(await $('.xterm').count(), 1)
   assert.match(await $('.xterm-rows').innerText(), /desktop-ok/)
+  await windowTest(page, shot, url)
   // Exercise the actual xterm.js key handler, Wails bridge and test PTY.
   if (process.platform !== 'win32' && (await fs.stat('/bin/bash').catch(() => null))?.isFile()) {
     await fs.writeFile(
@@ -457,6 +464,7 @@ try {
       }
     }
     await p4.forwards()
+    await checksTest(page, shot, dir)
     await $('#nav [data-action=transfer]').click()
     await $('.file-row').first().waitFor()
     await $('#transfer [data-action=upload]').click()
@@ -497,6 +505,7 @@ try {
     await $('#alerts .toast').first().waitFor({ state: 'detached' })
     await shot('07-files')
     await p4.files(read)
+    await filesTest(page, shot, read)
     await $('#nav [data-action=sessionView]').click()
     await $('.pane.focused .terminal-frame').click({ position: { x: 60, y: 60 } })
     await page.keyboard.type('cd /silent')
@@ -657,7 +666,7 @@ try {
     await btn('确认合并').waitFor()
     assert.equal(await $('dialog [name=withSettings]').isChecked(), false)
     const numbers = await $('dialog .backup-metrics b').allTextContents()
-    assert.deepEqual(numbers, ['1', String(countBeforeBackup - 1), '0', '0'])
+    assert.deepEqual(numbers, ['1', String(countBeforeBackup - 1), '0', '0', '0', '0', '0', '0'])
     assert.doesNotMatch(await dialog().innerText(), /example\.org|test-ui-/)
   }
   await openBackup(true)
@@ -760,6 +769,7 @@ try {
     )
   }
   console.log('Passed opt-in startup connections')
+  await extrasTest(page, shot)
   assert.deepEqual(errors, [])
   console.log('Desktop smoke passed')
 } catch (e) {

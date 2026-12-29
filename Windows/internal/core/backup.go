@@ -32,6 +32,7 @@ const maxImage = 16 << 20
 var errBackup = errors.New("Windows 备份损坏或版本不受支持，请选择 .xtpw 文件")
 
 type portable struct {
+	Extras      portableExtras `json:"extras,omitempty"`
 	Created     int64
 	Hosts       []Host
 	Credentials []Credential
@@ -62,6 +63,7 @@ func (s *Store) portableCopy() (*portable, map[string]string, error) {
 	defer s.mu.RUnlock()
 	data := s.data.Snapshot.clone()
 	p := &portable{Created: time.Now().UnixMilli(), Hosts: data.Hosts, Credentials: data.Credentials, Settings: data.Settings}
+	p.Extras = extrasFrom(s.data)
 	for i := range p.Hosts {
 		if p.Hosts[i].Key != "" {
 			p.KeyRefs++
@@ -172,6 +174,9 @@ func credentialNameKey(name string) string {
 }
 
 func (p *portable) validate() error {
+	if !p.Extras.valid() {
+		return errBackup
+	}
 	if p.Created <= 0 || p.Created > 253402300799999 || p.Settings.validate() != nil || p.Settings.Commands == nil ||
 		len(p.Hosts) > 50000 || len(p.Credentials) > 10000 || p.KeyRefs < 0 || p.KeyRefs > len(p.Hosts)+len(p.Credentials) {
 		return errBackup
@@ -231,6 +236,11 @@ func (p *portable) validate() error {
 
 // BackupPreview is the only part of an opened archive exposed to the UI.
 type BackupPreview struct {
+	Spaces      int   `json:"spaces"`
+	Forwards    int   `json:"forwards"`
+	Bookmarks   int   `json:"bookmarks"`
+	Groups      int   `json:"groups"`
+	Ignored     int   `json:"ignored"`
 	Created     int64 `json:"created"`
 	Hosts       int   `json:"hosts"`
 	Skipped     int   `json:"skipped"`
@@ -244,6 +254,7 @@ type BackupPreview struct {
 }
 
 type RestorePlan struct {
+	extras   portableExtras
 	Preview  BackupPreview
 	store    *Store
 	revision uint64
@@ -283,6 +294,7 @@ func (s *Store) PreviewBackup(data []byte, password string) (*RestorePlan, error
 func (s *Store) plan(p *portable) (*RestorePlan, error) {
 	s.mu.RLock()
 	current, revision := s.data.Snapshot.clone(), s.revision
+	extras := extrasFrom(s.data)
 	s.mu.RUnlock()
 	r := &RestorePlan{store: s, revision: revision, settings: p.Settings, photo: p.Photo, secrets: map[string]string{}}
 	v := &r.Preview
@@ -292,10 +304,13 @@ func (s *Store) plan(p *portable) (*RestorePlan, error) {
 	v.Custom = p.Settings.Wallpaper == "custom"
 	type login struct{ address, user, protocol string }
 	key := func(h Host) login { return login{h.Address(), h.User, h.Protocol} }
-	existing := make(map[login]bool, len(current.Hosts))
+	// Only deduplicate against the pre-restore inventory. Multiple saved
+	// profiles for the same login may have distinct credentials or themes.
+	existing := make(map[login]string, len(current.Hosts))
+	renamed := map[string]string{}
 	names := make(map[string]bool, len(current.Credentials))
 	for _, h := range current.Hosts {
-		existing[key(h)] = true
+		existing[key(h)] = h.ID
 	}
 	for _, c := range current.Credentials {
 		names[credentialNameKey(c.Name)] = true
@@ -332,12 +347,14 @@ func (s *Store) plan(p *portable) (*RestorePlan, error) {
 	// Auto-match rules may only be explicitly enabled on a fresh inventory.
 	v.Rules = v.Rules && len(current.Hosts) == 0 && len(current.Credentials) == 0
 	for _, h := range p.Hosts {
-		if existing[key(h)] {
+		if local := existing[key(h)]; local != "" {
+			renamed[h.ID] = local
 			v.Skipped++
 			continue
 		}
 		old := h.ID
 		h.ID = newID()
+		renamed[old] = h.ID
 		if h.Credential != "" {
 			h.Credential = links[h.Credential]
 			if h.Credential == "" {
@@ -354,6 +371,7 @@ func (s *Store) plan(p *portable) (*RestorePlan, error) {
 	v.Hosts = len(r.hosts)
 	v.Credentials = len(r.creds)
 	v.Passwords = len(r.secrets)
+	r.planExtras(p.Extras, extras, renamed, links)
 	return r, nil
 }
 
@@ -377,6 +395,7 @@ func (r *RestorePlan) Apply(settings, rules bool) error {
 			d.Credentials = append(d.Credentials, c)
 		}
 		d.Hosts = append(d.Hosts, r.hosts...)
+		r.extras.merge(d)
 		for id, secret := range r.secrets {
 			d.Secrets[id] = secret
 		}

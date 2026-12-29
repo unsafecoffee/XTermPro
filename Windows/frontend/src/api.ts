@@ -1,5 +1,8 @@
 export type Protocol = 'ssh' | 'sftp' | 'ftp' | 'ftps' | 'local'
 export interface Host {
+  palette?: 'dark' | 'light' | ''
+  wallpaper?: string
+  labelColor?: string
   note?: string
   room?: string
   rack?: string
@@ -30,6 +33,8 @@ export interface Credential {
 }
 export type HighlightRule = { pattern: string; color: string; regex: boolean }
 export interface Settings {
+  hotkeys?: Record<string, string>
+  monitorBar?: boolean
   monitorEvery?: number
   monitorBackground?: boolean
   monitorNotify?: boolean
@@ -53,7 +58,7 @@ export interface Settings {
   wallpaper: string
   opacity: number
   wordPattern: string
-  commands: { name: string; text: string }[]
+  commands: { name: string; text: string; group?: string }[]
   startup: string
   reconnect: boolean
   retryCount: number
@@ -139,7 +144,10 @@ type Runtime = {
 declare global {
   interface Window {
     go: {
-      main: { Desktop: { Call(op: string, raw: string): Promise<unknown>; Poll(): Promise<Frame[] | null> } }
+      main: {
+        Desktop: { Call(op: string, raw: string): Promise<unknown>; Poll(): Promise<Frame[] | null> }
+        Satellite?: Window['go']['main']['Desktop']
+      }
     }
     runtime: Runtime
   }

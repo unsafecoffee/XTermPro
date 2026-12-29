@@ -234,6 +234,37 @@ func numbered(name string, i int) string {
 	}
 	return fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), i, ext)
 }
+
+// Renaming "a.txt" to "a (2).txt" must not race a second download of
+// "a (2).txt". Reserve candidates before checking the filesystem; no
+// filesystem/network access takes place while the scheduler is locked.
+func (j *job) reserveName(n copyNode) bool {
+	b := j.tab.broker
+	target := n.local
+	if j.Direction == "up" {
+		target = j.plan.peer + "\x00" + n.remote
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, v := range b.jobs {
+		if v != j && (v.plan.key == target || v.renamed == target) {
+			return false
+		}
+	}
+	for _, p := range b.retries {
+		if p.key == target {
+			return false
+		}
+	}
+	j.renamed = target
+	return true
+}
+func (j *job) releaseName() {
+	b := j.tab.broker
+	b.mu.Lock()
+	j.renamed = ""
+	b.mu.Unlock()
+}
 func (j *job) copyEntry(c fsClient, n copyNode) error {
 	up := j.Direction == "up"
 	var e error
@@ -290,6 +321,7 @@ func (j *job) copyEntry(c fsClient, n copyNode) error {
 			return nil
 		case "rename":
 			r, l := n.remote, n.local
+			defer j.releaseName()
 			for i := 2; v != nil; i++ {
 				if i > 1000 {
 					return errors.New("同名文件过多，请改名")
@@ -301,6 +333,9 @@ func (j *job) copyEntry(c fsClient, n copyNode) error {
 					n.remote = path.Join(path.Dir(r), numbered(path.Base(r), i))
 				} else {
 					n.local = filepath.Join(filepath.Dir(l), numbered(filepath.Base(l), i))
+				}
+				if !j.reserveName(n) {
+					continue
 				}
 				v, e = dest()
 				if e != nil {

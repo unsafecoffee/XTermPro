@@ -33,6 +33,19 @@ type testDialogs struct{ dir string }
 
 func (d testDialogs) pick(k string) ([]string, error) {
 	switch k {
+	case "xshell":
+		tree := filepath.Join(d.dir, "xshell")
+		sub := filepath.Join(tree, "示例", "业务")
+		if err := os.MkdirAll(sub, 0700); err != nil {
+			return nil, err
+		}
+		const demo = "[Connection]\nHost=example-office.invalid\nPort=2222\nProtocol=SSH\n[Connection:Authentication]\nUserName=ops\nPassword=should-not-escape"
+		for name, body := range map[string]string{"01 只读.xsh": demo, "02 重复.xsh": demo, "03 归档.xsh": "[Connection]\nHost=internal-demo.invalid\nProtocol=SFTP", "04 旧协议.xsh": "[Connection]\nHost=legacy.invalid\nProtocol=TELNET"} {
+			if err := os.WriteFile(filepath.Join(sub, name), []byte(body), 0600); err != nil {
+				return nil, err
+			}
+		}
+		return []string{tree}, nil
 	case "xtpw":
 		return []string{filepath.Join(d.dir, "ui-backup.xtpw")}, nil
 	case "xtp":
@@ -58,13 +71,24 @@ func (d testDialogs) pick(k string) ([]string, error) {
 	return nil, errors.New("unsupported picker")
 }
 func (d testDialogs) save(k, name string) (string, error) {
+	if k == "xlsx" {
+		return filepath.Join(d.dir, "ui-results.xlsx"), nil
+	}
 	if k == "backup" || k == "backupWithPasswords" {
 		return filepath.Join(d.dir, "ui-backup.xtpw"), nil
 	}
 	return filepath.Join(d.dir, "download-"+suggestFile(name)), nil
 }
 func (d testDialogs) approveUpload(paths []string, _ string) bool {
-	return len(paths) == 1 && paths[0] == filepath.Join(d.dir, "UI 接收", "UI upload.txt")
+	if len(paths) < 1 || len(paths) > 2 {
+		return false
+	}
+	for _, v := range paths {
+		if v != filepath.Join(d.dir, "UI 接收", "UI upload.txt") && v != filepath.Join(d.dir, "UI 接收", "UI 文件夹") {
+			return false
+		}
+	}
+	return true
 }
 func labStore(t *testing.T, dir string) (*core.Store, labKey) {
 	t.Helper()
@@ -145,10 +169,13 @@ func TestDesktopUI(t *testing.T) {
 	dir := t.TempDir()
 	_, key := labStore(t, dir)
 	var current atomic.Pointer[Desktop]
+	var aux atomic.Pointer[Satellite]
 	restart := func() (*Desktop, error) {
 		// Each new WebView simulates a full desktop restart. Stop pending
 		// polls owned by the old renderer before opening a new connection.
 		if old := current.Load(); old != nil {
+			old.editors.shutdown()
+			old.windows.shutdown()
 			old.engine.Shutdown()
 		}
 		store, err := core.OpenStore(dir, key)
@@ -165,6 +192,22 @@ func TestDesktopUI(t *testing.T) {
 			return "测试环境\n临时资料库读写通过", false
 		}}
 		a.updates.client.Transport = fakeFeed([]release{sampleRelease("2.0.1", a.updates.arch, "setup.exe")}, demoAsset, nil)
+		a.windows.launch = func() (*windowPeer, error) {
+			from, send := io.Pipe()
+			recv, to := io.Pipe()
+			aux.Store(newSatellite(from, to))
+			return &windowPeer{input: recv, output: send, stop: func() { send.Close(); from.Close(); to.Close(); recv.Close() }}, nil
+		}
+		a.editors.launch = func(file string) (bool, error) {
+			f, err := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				return false, err
+			}
+			defer f.Close()
+			_, err = f.WriteString("\n外部临时文件")
+			return true, err
+		}
+		a.windows.cursor = func() (float64, float64, bool) { return .6, .5, true }
 		current.Store(a)
 		return a, nil
 	}
@@ -224,7 +267,18 @@ func TestDesktopUI(t *testing.T) {
 			http.Error(w, "failed to launch test desktop", 500)
 			return
 		}
-		if req.Action == "poll" {
+		if strings.HasPrefix(req.Action, "aux-") {
+			v := aux.Load()
+			if v == nil {
+				http.Error(w, "no window", 404)
+				return
+			}
+			if req.Action == "aux-poll" {
+				answer = v.Poll()
+			} else {
+				answer, e = v.Call(strings.TrimPrefix(req.Action, "aux-"), req.Data)
+			}
+		} else if req.Action == "poll" {
 			answer = a.Poll()
 		} else {
 			answer, e = a.Call(req.Action, req.Data)
@@ -240,6 +294,8 @@ func TestDesktopUI(t *testing.T) {
 	defer server.Close()
 	defer func() {
 		if a := current.Load(); a != nil {
+			a.editors.shutdown()
+			a.windows.shutdown()
 			a.engine.Shutdown()
 		}
 	}()

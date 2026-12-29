@@ -10,6 +10,7 @@ import {
   textField,
   selected,
   confirmBox,
+  attempt,
   toast,
   checked,
 } from './ui.ts'
@@ -79,50 +80,199 @@ export function distribute(tabs: Tab[], current: Tab, conflict: string) {
   })
 }
 type TextFile = { text: string; revision: string; ending: string; bom: boolean }
-export async function editRemote(t: Tab, name: string) {
-  const req = { id: t.id, dir: t.fileDir, name }
-  const doc = await call<TextFile>('readText', req)
-  const readOnly = doc.ending === 'mixed'
-  let field!: HTMLTextAreaElement
-  const ok = await modal({
-    title: name,
-    icon: 'edit',
-    width: 920,
-    only: readOnly,
-    accept: readOnly ? '关闭' : '保存到远端',
-    cancel: '取消',
-    body: `<div class="editor-path" title="${esc(t.description)}">${esc(t.description)} · ${esc(req.dir.replace(/\/$/, '') + '/' + name)}</div>
-  ${editorHtml(readOnly)}
-  <div class="editor-info"><span>UTF-8${doc.bom ? ' BOM' : ''} · ${readOnly ? '混合换行，已只读打开' : doc.ending}</span><span>${readOnly ? '请下载后编辑' : 'Ctrl + S 对比并保存 · 远端有改动时停止覆盖'}</span></div>`,
-    init: (f) => {
-      const binding = bindEditor(f, doc.text, readOnly)
-      field = binding.field
-      f.closest('dialog')!.addEventListener('close', binding.dispose, { once: true })
-    },
-    canDismiss: async () =>
-      readOnly ||
-      field.value === doc.text ||
-      (await confirmBox('放弃未保存的修改？', '关闭后将丢失此次编辑，远端原件不会改变。', '放弃修改', true)),
-    save: async () => {
-      if (readOnly || field.value === doc.text) return
-      const next = field.value
-      if (!(await previewChanges(name, doc.text, next))) {
-        field.focus()
-        return false as const
-      }
-      field.readOnly = true
-      try {
-        await call('saveRemoteText', { ...req, revision: doc.revision, text: next })
-      } finally {
-        field.readOnly = false
-      }
-    },
-  })
-  if (ok && !readOnly && doc.text !== field.value) {
-    toast('已保存并校验 ' + name)
-    return true
+type Draft = {
+  name: string
+  doc: TextFile
+  value: string
+  top: number
+  start: number
+  end: number
+  outside: string
+  externalBase: string
+}
+export async function editRemote(t: Tab, selected: string | string[]) {
+  const dir = t.fileDir,
+    id = t.id
+  const names = typeof selected === 'string' ? [selected] : selected
+  if (!names.length || names.length > 12) throw Error('一次可以编辑 1 到 12 个文本文件')
+  const docs: Draft[] = []
+  // Read sequentially: one SFTP subsystem at a time even on large selections.
+  for (const name of names) {
+    const doc = await call<TextFile>('readText', { id, dir, name })
+    docs.push({ name, doc, value: doc.text, top: 0, start: 0, end: 0, outside: '', externalBase: '' })
   }
-  return false
+  let current = docs[0],
+    changed = false,
+    locking = false
+  let binding: ReturnType<typeof bindEditor>
+  const remember = () => {
+    if (!binding) return
+    const field = binding.field
+    Object.assign(current, {
+      value: field.value,
+      top: field.scrollTop,
+      start: field.selectionStart,
+      end: field.selectionEnd,
+    })
+  }
+  const dirty = (d: Draft) => d.doc.ending !== 'mixed' && d.value !== d.doc.text
+  const close = async (d: Draft) => {
+    if (d.outside) await call('dropOutside', { id: d.outside })
+    d.outside = ''
+  }
+  const multi = docs.length > 1
+  try {
+    await modal({
+      title: multi ? '编辑远端文件' : current.name,
+      icon: 'edit',
+      width: 930,
+      accept: multi ? '保存当前文件' : current.doc.ending === 'mixed' ? '关闭' : '保存到远端',
+      cancel: multi ? '关闭' : '取消',
+      only: !multi && current.doc.ending === 'mixed',
+      body: `<div class="doc-tabs" ${multi ? '' : 'hidden'}></div><div id="editorPanel"></div>`,
+      init: (f) => {
+        const host = $('#editorPanel', f)
+        const bar = $('.doc-tabs', f)
+        const submit = $<HTMLButtonElement>('[type=submit]', f)
+        const tabs = () => {
+          bar.innerHTML = docs
+            .map(
+              (d) =>
+                `<button type="button" class="${current === d ? 'chosen' : ''}" title="${esc(d.name)}">${icon('file')}<span>${esc(d.name)}</span><b>${dirty(d) ? '●' : ''}</b></button>`,
+            )
+            .join('')
+          $$('button', bar).forEach(
+            (btn, i) =>
+              (btn.onclick = () => {
+                if (locking || submit.disabled) return
+                remember()
+                current = docs[i]
+                show()
+              }),
+          )
+          $('.chosen', bar)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        }
+        const show = () => {
+          binding?.dispose()
+          const d = current,
+            doc = d.doc
+          const ro = doc.ending === 'mixed'
+          $('.form-error', f).hidden = true
+          host.innerHTML = `<div class="p5-row doc-path"><span class="editor-path" title="${esc(t.description)}">${esc(t.description)} · ${esc(dir.replace(/\/$/, '') + '/' + d.name)}</span><div class="stretch"></div>${ro ? '' : `<button class="link" type="button" data-outside>${icon(d.outside ? 'refresh' : 'edit')}${d.outside ? '读取外部修改' : '外部编辑…'}</button>`}</div>
+       ${editorHtml(ro)}
+       <div class="editor-info"><span>UTF-8${doc.bom ? ' BOM' : ''} · ${ro ? '混合换行，已只读打开' : doc.ending}</span><span>${ro ? '请下载后编辑' : d.outside ? '外部保存后点「读取外部修改」，再核对差异并保存' : 'Ctrl + S 对比并保存 · 远端有改动时停止覆盖'}</span></div>`
+          binding = bindEditor(f, d.value, ro)
+          const field = binding.field
+          field.setSelectionRange(d.start, d.end)
+          field.scrollTop = d.top
+          field.focus()
+          tabs()
+          field.addEventListener('input', () => {
+            d.value = field.value
+            const mark = $('.chosen b', bar)
+            if (mark) mark.textContent = dirty(d) ? '●' : ''
+          })
+          if (!ro)
+            $('[data-outside]', host).onclick = () =>
+              void attempt(async () => {
+                if (locking || submit.disabled) return
+                locking = true
+                remember()
+                field.readOnly = true
+                try {
+                  if (!d.outside) {
+                    if (
+                      !(await confirmBox(
+                        '在外部编辑器中打开？',
+                        '请选择本机已经安装的编辑器。将创建 UTF-8 临时副本，关闭此编辑窗口时清理。外部修改不会自动上传。',
+                        '选择编辑器',
+                      ))
+                    )
+                      return
+                    d.outside = await call<string>('editOutside', { name: d.name, text: d.value })
+                    if (!d.outside) return
+                    d.externalBase = d.value
+                  } else {
+                    const next = await call<string>('readOutside', { id: d.outside })
+                    if (
+                      d.value !== d.externalBase &&
+                      next !== d.value &&
+                      !(await confirmBox(
+                        '替换当前草稿？',
+                        '内置编辑器中也有修改。读取外部文件将替换当前标签的草稿，不会写入远端。',
+                        '替换草稿',
+                        true,
+                      ))
+                    )
+                      return
+                    d.externalBase = d.value = next
+                  }
+                  show()
+                } finally {
+                  field.readOnly = false
+                  locking = false
+                }
+              })
+        }
+        show()
+      },
+      canDismiss: async () => {
+        if (locking) return false
+        remember()
+        const n = docs.filter(dirty).length
+        const ext = docs.some((d) => !!d.outside)
+        return (
+          (!n && !ext) ||
+          (await confirmBox(
+            '放弃未保存的修改？',
+            `${n ? '有 ' + n + ' 个未保存的文件。' : ''}${ext ? '外部编辑的临时副本将被清理，请确认已读回修改。' : ''}远端原件不会改变。`,
+            '放弃修改',
+            true,
+          ))
+        )
+      },
+      save: async () => {
+        if (locking) return false
+        remember()
+        const d = current
+        if (!dirty(d)) {
+          if (!multi && !d.outside) return
+          toast(d.outside ? '请先读取外部修改再保存' : '当前文件没有改动')
+          return false
+        }
+        const next = d.value
+        locking = true
+        binding.field.readOnly = true
+        try {
+          if (d.outside && (await call<string>('readOutside', { id: d.outside })) !== d.externalBase)
+            throw Error('外部编辑器有新内容，请先点「读取外部修改」')
+          if (!(await previewChanges(d.name, d.doc.text, next))) {
+            binding.field.focus()
+            return false
+          }
+          d.doc = await call<TextFile>('saveRemoteText', {
+            id,
+            dir,
+            name: d.name,
+            revision: d.doc.revision,
+            text: next,
+          })
+          changed = true
+          toast('已保存并校验 ' + d.name)
+          const mark = $('.doc-tabs .chosen b')
+          if (mark) mark.textContent = ''
+          if (multi) return false
+        } finally {
+          binding.field.readOnly = false
+          locking = false
+        }
+      },
+    })
+  } finally {
+    binding!?.dispose()
+    await Promise.all(docs.map(close))
+  }
+  return changed
 }
 export function jobContent(j: Transfer) {
   const active = j.status === 'running'

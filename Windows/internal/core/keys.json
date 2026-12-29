@@ -1,0 +1,22 @@
+{
+ "quick":["快速连接","Ctrl L"],
+ "local":["本地终端","Ctrl T"],
+ "new":["新建远程会话","Ctrl N"],
+ "next":["下一个标签","Ctrl Tab"],
+ "prev":["上一个标签","Ctrl Shift Tab"],
+ "close":["关闭标签","Ctrl W"],
+ "undo":["重新打开关闭的标签","Ctrl Shift T"],
+ "duplicate":["复制标签","Ctrl Shift D"],
+ "copy":["复制选中内容","Ctrl Shift C"],
+ "paste":["粘贴","Ctrl Shift V"],
+ "find":["查找终端内容","Ctrl Shift F"],
+ "zoomIn":["放大字号","Ctrl ="],
+ "zoomOut":["缩小字号","Ctrl -"],
+ "reset":["还原字号","Ctrl 0"],
+ "settings":["打开设置","Ctrl ,"],
+ "composer":["聚焦命令输入栏","Ctrl Shift E"],
+ "unsync":["停止同步输入","Ctrl Shift Y"],
+ "right":["向右分屏","Ctrl Shift R"],
+ "down":["向下分屏","Ctrl Shift S"],
+ "files":["文件传输","Ctrl Shift U"]
+}

@@ -3,6 +3,9 @@ import './style.css'
 import './terminal.css'
 import './panels.css'
 import './preview.css'
+import './preview5.css'
+import { ExecutionPanel } from './execution.ts'
+import { OutWindows, satellite } from './satellite.ts'
 import {
   blankHost,
   call,
@@ -25,7 +28,8 @@ import { forwards } from './forwards.ts'
 import { Tab } from './terminal.ts'
 import { Library, ask } from './library.ts'
 import { Desk } from './desk.ts'
-import { Preferences, keycaps, shortcuts } from './settings.ts'
+import { Preferences } from './settings.ts'
+import { binding, keyAction, quickKeys } from './keys.ts'
 import { Composer } from './commands.ts'
 import { Panels, type Page } from './tools.ts'
 import { scheduleUpdates } from './updates.ts'
@@ -46,6 +50,8 @@ let data: Snapshot,
   size = 15
 let desk: Desk, library: Library, settings: Preferences, composer: Composer, panels: Panels
 let prompts = Promise.resolve()
+let checks: ExecutionPanel
+let outWindows: OutWindows
 let latest = 0
 let inventoryRefresh = 0
 const workspace = new Workspace(() => saveLayout(desk.layout, desk.tabs))
@@ -68,6 +74,18 @@ async function reload() {
   const snapshot = await call<Snapshot>('snapshot')
   if (request !== latest) return
   data = snapshot
+  const profiles = new Map(data.hosts.map((h) => [h.id, h]))
+  for (const t of desk.tabs.values()) {
+    const h = profiles.get(t.host.id)
+    if (
+      h &&
+      (t.host.palette !== h.palette || t.host.wallpaper !== h.wallpaper || t.host.labelColor !== h.labelColor)
+    ) {
+      Object.assign(t.host, { palette: h.palette, wallpaper: h.wallpaper, labelColor: h.labelColor })
+      t.update(data.settings, size)
+    }
+  }
+  desk.paint(false)
   library.list()
   if (!desk.tabs.size) welcome()
 }
@@ -76,8 +94,15 @@ function switchMode(v: Settings, photo: string) {
   data.settings = v
   custom = photo
   background(v, photo)
-  for (const t of desk.all) t.update(v, size)
+  for (const t of desk.tabs.values()) t.update(v, size)
   $('#theme').innerHTML = icon(v.theme === 'dark' ? 'sun' : 'moon')
+  $('#local kbd').textContent = binding(v, 'local')
+  $('#syncInput').title =
+    '同步键盘输入' + (binding(v, 'unsync') ? ' · ' + binding(v, 'unsync') + ' 停止' : '')
+  $('#command').title =
+    (binding(v, 'composer') ? binding(v, 'composer') + ' 聚焦 · ' : '') +
+    '仅记录本次运行从输入栏发送的单行命令，行首空格跳过记录'
+  if (!desk.layout.root) welcome()
   composer.update()
   workspace.configure(v)
   scheduleUpdates(v.checkDaily)
@@ -104,13 +129,15 @@ function status() {
     reset = $('[data-size]')
   if (job) job.onclick = () => page('transfer')
   if (reset) reset.onclick = () => zoom(0)
+  panels?.meter()
 }
 function changed() {
+  panels?.activate()
   workspace.changed()
   library.highlight()
   composer.status()
   status()
-  if (!desk.tabs.size) welcome()
+  if (!desk.layout.root) welcome()
 }
 function welcome() {
   const root = $('#welcome')
@@ -150,7 +177,7 @@ function welcome() {
           }
         </div>
         <div class="start-keys"><div><h3>常用快捷键</h3>${action('keys', 'keyboard', '全部', 'link')}</div>
-          ${[0, 1, 2, 3, 8].map((i) => `<div><span>${shortcuts[i][0]}</span><div>${keycaps(shortcuts[i][1])}</div></div>`).join('')}
+          ${quickKeys(data.settings)}
         </div>
       </div>
     </div></div>`
@@ -222,10 +249,15 @@ function local(shell = data.settings.shell, side?: Side) {
 function openHost(h: Host) {
   openTab({ profile: h.id }, h)
 }
-function openTab(req: Connect, h: Host, side?: Side) {
+function openTab(req: Connect, h: Host, side?: Side, badge?: Tab['badge']) {
   if ($('dialog[open]')) return
+  if (desk.tabs.size >= 128) {
+    toast('最多同时打开 128 个标签页')
+    return
+  }
   page('sessionView')
   const t = makeTab(req, h)
+  if (badge) t.restoreBadge(badge)
   desk.add(t, side)
   t.setFont(size)
   void t.start().catch((e) => ended(t, errText(e)))
@@ -281,6 +313,7 @@ function reconnect(t: Tab, auto = false) {
     req.recovering = true
   }
   const next = makeTab(req, h)
+  next.restoreBadge(t.badge)
   if (auto) next.failures = t.failures + 1
   desk.replace(t, next, !auto)
   next.setFont(size)
@@ -295,6 +328,7 @@ function stopRetry(t: Tab) {
 function ended(t: Tab, why: string, retryable = false) {
   startMore(t.id)
   if (!desk.tabs.has(t.id)) return
+  outWindows.close(t)
   const s = data.settings
   const limit = s.retryCount || 3
   if (t.readySince && Date.now() - t.readySince > 60000) t.failures = 0
@@ -320,15 +354,45 @@ function ended(t: Tab, why: string, retryable = false) {
   panels.exited(t.id)
   desk.paint(false)
 }
+const recentClosed: { host: Host; shell?: string; badge: Tab['badge'] }[] = []
+function undoClose() {
+  if (desk.tabs.size >= 128) return toast('最多同时打开 128 个标签页')
+  const item = recentClosed.pop()
+  if (!item) return toast('暂无可重新打开的标签')
+  const h = item.host
+  if (item.shell) return openTab({ local: true, shell: item.shell }, h, undefined, item.badge)
+  const saved = h.id ? data.hosts.find((x) => x.id === h.id) : h
+  if (
+    !saved ||
+    saved.user !== h.user ||
+    saved.host !== h.host ||
+    saved.port !== h.port ||
+    saved.protocol !== h.protocol ||
+    saved.credential !== h.credential
+  )
+    return toast('会话已删除或登录信息已改变，请从会话栏重新打开')
+  openTab(
+    h.id ? { profile: h.id } : { host: h, choice: h.credential || 'independent' },
+    saved,
+    undefined,
+    item.badge,
+  )
+}
 async function closeTab(t: Tab) {
-  if (!desk.tabs.has(t.id)) return
-  if (t.state === 'ready' && data.settings.confirmClose) {
+  if (t.pinned) return toast('请先取消固定，再关闭标签')
+  return closeSet([t])
+}
+async function closeSet(tabs: Tab[]) {
+  tabs = tabs.filter((t) => !t.pinned && desk.layout.find(t.id))
+  if (!tabs.length) return
+  const active = tabs.filter((t) => t.state === 'ready')
+  if (active.length && data.settings.confirmClose) {
     const ok = await modal({
-      title: '关闭活动会话？',
+      title: tabs.length > 1 ? `关闭 ${tabs.length} 个标签？` : '关闭活动会话？',
       icon: 'alert',
       danger: true,
       accept: '断开并关闭',
-      body: `<p class="prompt-text">${esc(t.title)} 正在运行的终端任务和文件传输可能中断。</p>
+      body: `<p class="prompt-text">${esc(tabs.length === 1 ? tabs[0].title : active.length + ' 个活动会话中')} 正在运行的终端任务和文件传输可能中断。</p>
       <label class="checkbox remember"><input type="checkbox" name="remember">记住此选项，下次直接关闭</label>`,
       save: async (f) => {
         if (new FormData(f).has('remember')) {
@@ -340,9 +404,19 @@ async function closeTab(t: Tab) {
     })
     if (!ok) return
   }
-  panels.exited(t.id)
-  desk.remove(t)
-  startMore(t.id)
+  const alive = tabs.filter((t) => desk.layout.find(t.id))
+  for (const t of alive) {
+    outWindows.close(t)
+    recentClosed.push({
+      host: { ...t.host },
+      shell: t.req.local ? t.req.shell || 'powershell' : undefined,
+      badge: t.badge,
+    })
+    if (recentClosed.length > 20) recentClosed.shift()
+  }
+  desk.removeSet(alive)
+  panels.exited(...alive.map((t) => t.id))
+  for (const t of alive) startMore(t.id)
 }
 function shortcut(e: KeyboardEvent): boolean {
   if (e.isComposing || e.altKey || $('dialog[open]')) return false
@@ -353,60 +427,71 @@ function shortcut(e: KeyboardEvent): boolean {
     }
     return false
   }
-  if (!e.ctrlKey) return false
-  if (e.shiftKey && e.key.toLowerCase() === 'y') {
-    composer.stopSync(true)
-    return true
+  const op = keyAction(data.settings, e)
+  if (!op) return false
+  const t = desk.current
+  switch (op) {
+    case 'quick':
+      $<HTMLInputElement>('#addr').select()
+      break
+    case 'local':
+      local()
+      break
+    case 'new':
+      void library.edit()
+      break
+    case 'settings':
+      preferences()
+      break
+    case 'undo':
+      undoClose()
+      break
+    case 'unsync':
+      composer.stopSync(true)
+      break
+    case 'files':
+      page('transfer')
+      break
+    default: {
+      if (!t || currentPage !== 'sessionView') return false
+      switch (op) {
+        case 'composer':
+          if (t.isShell) composer.focus()
+          break
+        case 'close':
+          void attempt(() => closeTab(t))
+          break
+        case 'prev':
+        case 'next': {
+          const all = desk.layout.tabs
+          desk.select(all[(all.indexOf(t.id) + (op === 'prev' ? -1 : 1) + all.length) % all.length])
+          break
+        }
+        case 'duplicate':
+          duplicate(t)
+          break
+        case 'right':
+        case 'down':
+          duplicate(t, op === 'right' ? 'right' : 'bottom')
+          break
+        case 'find':
+          t.search()
+          break
+        case 'paste':
+          void attempt(() => t.paste())
+          break
+        case 'copy':
+          void attempt(() => t.copy())
+          break
+        case 'zoomIn':
+        case 'zoomOut':
+        case 'reset':
+          zoom(op === 'zoomIn' ? 1 : op === 'reset' ? 0 : -1)
+          break
+      }
+    }
   }
-  const t = desk.current,
-    key = e.key.toLowerCase()
-  if (key === 't') {
-    local()
-    return true
-  }
-  if (key === 'n') {
-    void library.edit()
-    return true
-  }
-  if (key === 'l') {
-    $<HTMLInputElement>('#addr').select()
-    return true
-  }
-  if (key === ',') {
-    preferences()
-    return true
-  }
-  if (!t || currentPage !== 'sessionView') return false
-  if (key === 'e' && e.shiftKey && t.isShell) {
-    composer.focus()
-    return true
-  }
-  if (key === 'w') {
-    void attempt(() => closeTab(t))
-    return true
-  }
-  if (key === 'tab') {
-    const all = desk.layout.tabs
-    desk.select(all[(all.indexOf(t.id) + (e.shiftKey ? -1 : 1) + all.length) % all.length])
-    return true
-  }
-  if (key === 'f' && e.shiftKey) {
-    t.search()
-    return true
-  }
-  if (key === 'v' && e.shiftKey) {
-    void attempt(() => t.paste())
-    return true
-  }
-  if (key === 'c' && e.shiftKey) {
-    void attempt(() => t.copy())
-    return true
-  }
-  if (['-', '=', '+', '0'].includes(key)) {
-    zoom(key === '0' ? 0 : key === '-' ? -1 : 1)
-    return true
-  }
-  return false
+  return true
 }
 async function stream() {
   for (;;) {
@@ -425,6 +510,10 @@ async function stream() {
   }
 }
 function consume(f: Frame) {
+  if (f.kind === 'result' || f.kind === 'runDone') {
+    checks.event(f)
+    return
+  }
   if (f.kind === 'progress') {
     panels.progress(f.meta as Transfer)
     return
@@ -432,6 +521,9 @@ function consume(f: Frame) {
   const t = desk.tabs.get(f.id)
   if (!t) return
   switch (f.kind) {
+    case 'window':
+      outWindows.event(t, f)
+      break
     case 'output':
       if (t.view.hidden && !t.unread) {
         t.unread = true
@@ -510,6 +602,9 @@ async function boot() {
   )
   const openForwards = () => void attempt(() => forwards(() => desk.all, desk.current))
   desk = new Desk({
+    closeSet: (tabs) => void attempt(() => closeSet(tabs)),
+    detach: (t) => void attempt(() => outWindows.open(t)),
+    undo: undoClose,
     forwards: openForwards,
     close: (t) => void attempt(() => closeTab(t)),
     duplicate,
@@ -519,6 +614,11 @@ async function boot() {
     settings: () => preferences(),
     editor: () => void library.edit(),
   })
+  outWindows = new OutWindows(
+    desk,
+    () => data.settings,
+    () => composer.clearScope(),
+  )
   $('#spaces').onclick = () =>
     void attempt(() =>
       spaces({
@@ -560,7 +660,7 @@ async function boot() {
       startMore()
     },
     active: () => desk.current?.host.id || '',
-    ids: () => new Set(desk.all.filter((t) => t.state === 'ready').map((t) => t.host.id)),
+    ids: () => new Set([...desk.tabs.values()].filter((t) => t.state === 'ready').map((t) => t.host.id)),
   })
   panels = new Panels({
     settings: () => data.settings,
@@ -602,6 +702,10 @@ async function boot() {
       ),
   )
   $('#min').onclick = () => window.runtime.WindowMinimise()
+  checks = new ExecutionPanel(
+    () => desk.all,
+    () => composer.stopSync(true),
+  )
   $('#maximize').onclick = () => window.runtime.WindowToggleMaximise()
   $('#exit').onclick = () => void workspace.flush().then(() => window.runtime.Quit())
   // A per-monitor DPI change need not resize the CSS box. Let xterm refresh
@@ -666,6 +770,7 @@ async function boot() {
         (e.ctrlKey &&
           !e.shiftKey &&
           e.key.toLowerCase() === 'r' &&
+          (settings.open || $('dialog[open]') || !keyAction(data.settings, e)) &&
           !(e.target as Element)?.closest?.('.xterm'))
       )
         e.preventDefault()
@@ -675,8 +780,9 @@ async function boot() {
   switchMode(data.settings, custom)
   const saved = await workspace.read(data.settings)
   if (saved?.root) {
-    const skipped = revive(desk.layout, saved, data.hosts, (req, host, same) => {
+    const skipped = revive(desk.layout, saved, data.hosts, (req, host, same, props) => {
       const t = makeTab(req, host)
+      t.restoreBadge(props)
       desk.tabs.set(t.id, t)
       if (data.settings.startup === 'connect' && same) pending.push(t)
       else waitForConnection(t, same)
@@ -693,7 +799,7 @@ async function boot() {
   void stream().catch((e) => toast('连接引擎已停止 · ' + errText(e), true))
   startMore()
 }
-void boot().catch((e) => {
+void (window.go.main.Satellite ? satellite() : boot()).catch((e) => {
   const alert = document.createElement('div')
   alert.className = 'fatal'
   alert.textContent = 'XTerm Pro 无法启动 · ' + errText(e)

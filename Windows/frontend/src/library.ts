@@ -20,6 +20,7 @@ import {
 } from './ui.ts'
 
 import { allGroups, tree, findHosts, groupPath } from './inventory.ts'
+import { labelColors, profileWalls } from './walls.ts'
 type Hooks = {
   forwards: () => void
   connectMany: (hosts: Host[]) => void
@@ -156,6 +157,14 @@ export class Library {
       { label: '公共凭据', icon: 'key', run: () => this.credentials() },
       { label: 'SSH 端口转发', icon: 'connect', run: this.api.forwards },
       { label: '导入服务器 CSV / Excel', divider: true, icon: 'up', run: () => this.importHosts() },
+      {
+        label: '导入 Xshell 会话 (.xsh)',
+        icon: 'terminal',
+        run: async () => {
+          const { importX } = await import('./xshell.ts')
+          await importX(() => this.api.reload())
+        },
+      },
       { label: '导入 Mac 会话 (.xtp)', icon: 'laptop', run: () => this.importMac() },
       {
         label: '导出服务器 CSV',
@@ -604,6 +613,11 @@ export class Library {
           ${field('机房', textField(h.room || '', 'room'))}${field('机柜', textField(h.rack || '', 'rack'))}
           ${field('SSH 终端编码', `<select name="encoding"><option value="">UTF-8</option><option value="gbk" ${selected(h.encoding === 'gbk')}>GBK</option></select>`, true)}
         </div></details>
+        <details class="wide assets"><summary>会话外观与环境标记</summary><div class="form-grid">
+        ${field('终端主题', `<select name="palette"><option value="">跟随全局</option><option value="dark" ${selected(h.palette === 'dark')}>深色</option><option value="light" ${selected(h.palette === 'light')}>浅色</option></select>`)}
+        ${field('标签颜色', labelColors('labelColor', h.labelColor, '默认'))}
+        ${field('终端背景（纯色自动搭配文字颜色）', profileWalls(h.wallpaper), true)}
+        </div></details>
         <label class="checkbox"><input type="checkbox" name="starred" ${checked(h.starred)}>加入收藏</label>
         <label class="checkbox"><input type="checkbox" name="connect" ${checked(!h.id)}>保存后立即连接</label>
         </div>`,
@@ -660,6 +674,9 @@ export class Library {
           tags: v('tags'),
           group: v('group'),
           note: v('note'),
+          palette: v('palette') as Host['palette'],
+          labelColor: v('labelColor'),
+          wallpaper: v('wallpaper'),
           model: v('model'),
           rack: v('rack'),
           room: v('room'),

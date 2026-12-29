@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -150,4 +151,53 @@ func (p *localPanel) selected(revision, name string, upload bool) (string, error
 		return "", e
 	}
 	return filepath.Join(p.root, p.dir, name), nil
+}
+
+type selectedItem struct {
+	Name string `json:"name"`
+	Dir  bool   `json:"dir"`
+}
+
+func (a *Desktop) panelBatch(r request, up bool) (any, error) {
+	if len(r.Items) == 0 || len(r.Items) > 256 {
+		return nil, errors.New("一次可选择 1 至 256 项")
+	}
+	var localDir string
+	if !up && r.Revision == "" {
+		dirs, err := a.ui.pick("destination")
+		if err != nil || len(dirs) == 0 || dirs[0] == "" {
+			return nil, err
+		}
+		localDir = dirs[0]
+	}
+	r.Targets = nil
+	r.Paths = nil
+	copies := make([]core.CopyRequest, 0, len(r.Items))
+	seen := map[string]bool{}
+	for _, item := range r.Items {
+		key := strings.ToLower(item.Name)
+		if !panelName(item.Name) || seen[key] || strings.TrimRight(item.Name, ". ") != item.Name || strings.ContainsAny(item.Name, `<>|"?*`) {
+			return nil, errors.New("含 Windows 不支持的名称或同名项，请更名后重试")
+		}
+		seen[key] = true
+		var local string
+		if localDir == "" {
+			var err error
+			local, err = a.local.selected(r.Revision, item.Name, up)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			local = filepath.Join(localDir, item.Name)
+		}
+		if up {
+			r.Paths = append(r.Paths, local)
+			continue
+		}
+		copies = append(copies, core.CopyRequest{Session: r.ID, Direction: "down", Remote: path.Join(r.Dir, item.Name), Local: local, Directory: item.Dir, Conflict: r.Conflict})
+	}
+	if up {
+		return a.upload(r)
+	}
+	return a.engine.Queue(copies)
 }

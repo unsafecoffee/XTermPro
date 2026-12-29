@@ -35,7 +35,7 @@ type state struct {
 }
 
 type Store struct {
-	colors     colorCache
+	colors     ColorCache
 	recoveryMu sync.Mutex
 	layoutMu   sync.Mutex
 	mu         sync.RWMutex
@@ -86,6 +86,7 @@ func (s Snapshot) clone() Snapshot {
 	s.Credentials = slices.Clone(s.Credentials)
 	s.Pins = maps.Clone(s.Pins)
 	s.Settings.Commands = slices.Clone(s.Settings.Commands)
+	s.Settings.Hotkeys = maps.Clone(s.Settings.Hotkeys)
 	s.Settings.Rules = slices.Clone(s.Settings.Rules)
 	return s
 }
@@ -100,6 +101,7 @@ func (s *Store) Options() Settings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	v := s.data.Settings
+	v.Hotkeys = maps.Clone(v.Hotkeys)
 	v.Commands = slices.Clone(v.Commands)
 	v.Rules = slices.Clone(v.Rules)
 	return v
@@ -213,6 +215,7 @@ func (s *Store) Preferences(v Settings, image []byte) error {
 	}
 	return s.changeWithImage(image, func(d *state) error {
 		v.Commands = slices.Clone(v.Commands)
+		v.Hotkeys = maps.Clone(v.Hotkeys)
 		v.Rules = slices.Clone(v.Rules)
 		d.Settings = v
 		return nil

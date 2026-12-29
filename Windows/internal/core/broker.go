@@ -71,6 +71,7 @@ type pending struct {
 }
 
 type Broker struct {
+	check      *checkRun
 	forwarding forwarding
 	Logs       *Recordings
 	tlsRoots   *x509.CertPool // nil uses the system trust store
@@ -222,6 +223,26 @@ func (b *Broker) lookup(id string) (*endpoint, error) {
 	return t, nil
 }
 func (b *Broker) Count() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.tabs) }
+
+// A detached renderer gets a view of an existing terminal, never a new
+// connection or access to the session inventory. Fence its first frame in
+// the same FIFO as terminal output to make snapshot + live replay gapless.
+func (b *Broker) WindowEvent(id, token, action string, x, y float64) bool {
+	t, err := b.lookup(id)
+	if err != nil {
+		return false
+	}
+	t.mu.Lock()
+	ready := t.ready && t.writer != nil
+	t.mu.Unlock()
+	if !ready {
+		return false
+	}
+	if action == "" {
+		return true
+	}
+	return t.emit("window", token, map[string]any{"action": action, "x": x, "y": y})
+}
 func (b *Broker) Close(id string) {
 	b.mu.Lock()
 	t := b.tabs[id]

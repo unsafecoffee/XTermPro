@@ -49,7 +49,7 @@ func newMatcher(rules []HighlightRule) (*colorMatcher, error) {
 	return m, nil
 }
 
-type colorCache struct {
+type ColorCache struct {
 	sync.Mutex
 	last *colorMatcher
 }
@@ -61,6 +61,10 @@ func (s *Store) Highlights(lines []string) ([][4]int, error) {
 	if !enabled || len(rules) == 0 {
 		return nil, nil
 	}
+	return s.colors.Spans(rules, lines)
+}
+
+func (c *ColorCache) Spans(rules []HighlightRule, lines []string) ([][4]int, error) {
 	n := 0
 	for _, v := range lines {
 		n += len(v)
@@ -68,18 +72,18 @@ func (s *Store) Highlights(lines []string) ([][4]int, error) {
 	if n > 512<<10 || len(lines) > 512 {
 		return nil, errors.New("高亮内容过大")
 	}
-	s.colors.Lock()
-	match := s.colors.last
+	c.Lock()
+	match := c.last
 	if match == nil || !slices.Equal(match.rules, rules) {
 		var err error
 		match, err = newMatcher(rules)
 		if err != nil {
-			s.colors.Unlock()
+			c.Unlock()
 			return nil, err
 		}
-		s.colors.last = match
+		c.last = match
 	}
-	s.colors.Unlock()
+	c.Unlock()
 	return match.spans(lines), nil
 }
 
