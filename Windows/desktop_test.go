@@ -47,7 +47,7 @@ func (d testDialogs) pick(k string) ([]string, error) {
 			return nil, e
 		}
 		return []string{p}, os.WriteFile(filepath.Join(p, "嵌套文件.txt"), []byte("Hello folder"), 0600)
-	case "destination":
+	case "destination", "panel":
 		p := filepath.Join(d.dir, "UI 接收")
 		return []string{p}, os.MkdirAll(p, 0700)
 	case "key":
@@ -63,7 +63,9 @@ func (d testDialogs) save(k, name string) (string, error) {
 	}
 	return filepath.Join(d.dir, "download-"+suggestFile(name)), nil
 }
-func (d testDialogs) approveUpload([]string, string) bool { return false }
+func (d testDialogs) approveUpload(paths []string, _ string) bool {
+	return len(paths) == 1 && paths[0] == filepath.Join(d.dir, "UI 接收", "UI upload.txt")
+}
 func labStore(t *testing.T, dir string) (*core.Store, labKey) {
 	t.Helper()
 	var key [32]byte

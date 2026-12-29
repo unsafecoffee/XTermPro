@@ -5,8 +5,13 @@ import { conflictMenu, distribute, editRemote, peer, jobContent } from './transf
 import { confirmBox } from './ui.ts'
 import { recordings } from './recordings.ts'
 
+import { LocalBrowser, RemoteLocations, permissions } from './browse.ts'
+import { Monitor } from './monitor.ts'
+import type { Settings } from './api.ts'
 export type Page = 'sessionView' | 'transfer' | 'monitor' | 'logs'
 type ToolHooks = {
+  settings: () => Settings
+  monitorSettings: () => void
   tabs: () => Tab[]
   current: () => Tab | undefined
   page: () => Page
@@ -17,22 +22,23 @@ type ToolHooks = {
 }
 
 export class Panels {
+  private local = new LocalBrowser()
+  private locations = new RemoteLocations()
   activeFile = ''
-  monitorID = ''
+  private metrics: Monitor
   transfers = new Map<string, Transfer>()
   private refreshID = 0
-  private statsID = 0
-  private ticker = 0
-  private cpu = new Map<string, number[]>()
+
   private fileList?: Directory
   private conflict = 'rename'
   private refreshJobs = 0
   constructor(private hooks: ToolHooks) {
+    this.metrics = new Monitor({ ...hooks, configure: hooks.monitorSettings })
     window.runtime.OnFileDrop((x, y, paths) => {
       if ($('dialog[open]') || !$('#settings').hidden) return
       const el = document.elementFromPoint(x, y)
       const tab = el?.closest<HTMLElement>('.tab-view')
-      if (!tab && !el?.closest('#transfer')) return
+      if ((!tab && !el?.closest('#transfer')) || el?.closest('#localBrowser')) return
       const t = this.hooks.tabs().find((t) => t.id === (tab?.dataset.id || this.activeFile))
       if (t) void attempt(() => this.upload(t, paths, !!tab))
     }, true)
@@ -54,30 +60,25 @@ export class Panels {
     $('button', base).onclick = this.hooks.open
   }
   pause() {
-    clearTimeout(this.ticker)
-    ++this.statsID
+    this.metrics.show(false)
     ++this.refreshID
   }
   show(page: Page) {
-    this.pause()
+    this.metrics.show(page === 'monitor')
+    ++this.refreshID
     if (page === 'transfer') {
       const t = this.hooks.current()
       if (t && !t.req.local && t.state === 'ready') this.activeFile = t.id
       this.files()
     }
-    if (page === 'monitor') {
-      const t = this.hooks.current()
-      if (t?.host.protocol === 'ssh' && t.state === 'ready') this.monitorID = t.id
-      this.monitor()
-    }
     if (page === 'logs') this.logs()
   }
   exited(id: string) {
-    this.cpu.delete(id)
+    this.metrics.refresh()
     if (this.hooks.page() === 'transfer' && this.activeFile === id) this.files()
-    if (this.hooks.page() === 'monitor' && this.monitorID === id) this.monitor()
   }
   connected(t: Tab) {
+    this.metrics.refresh()
     if (
       this.hooks.page() === 'transfer' &&
       (!this.tab(this.activeFile) || this.tab(this.activeFile)?.state !== 'ready')
@@ -100,12 +101,22 @@ export class Panels {
     this.activeFile = t.id
     const proto = t.host.protocol === 'ssh' ? 'sftp' : t.host.protocol
     page.innerHTML = `<div class="page-head"><h2>文件传输</h2><em>${proto.toUpperCase()}</em>${this.picker(tabs, t.id)}
-      <span class="stretch"></span>${action('distribute', 'send', '多机分发')}${action('uploadFolder', 'folderUp', '上传目录')}${action('upload', 'upload', '上传文件', 'primary')}</div>
-      <form class="path-bar">${tool('up', 'back', '上级目录')}${tool('home', 'closed', '登录目录')}
+      <span class="stretch"></span><button id="localToggle">${icon('laptop')}本地</button>${action('distribute', 'send', '多机分发')}${action('uploadFolder', 'folderUp', '上传目录')}${action('upload', 'upload', '上传文件', 'primary')}</div>
+      <div class="file-browser"><section id="localBrowser" hidden></section><section class="remote-side"><form class="path-bar">${tool('up', 'back', '上级目录')}${tool('home', 'closed', '登录目录')}
         <input id="path" aria-label="远端目录" spellcheck="false" autocomplete="off" placeholder="输入绝对路径后按 Enter">
-        ${tool('cwd', 'terminal', '跟随终端目录')}${tool('refresh', 'refresh', '刷新')}${tool('folder', 'addFolder', '新建目录')}</form>
-      <div class="remote-grid"></div>
+        ${tool('places', 'star', '目录收藏和最近访问')}${tool('cwd', 'terminal', '跟随终端目录')}${tool('refresh', 'refresh', '刷新')}${tool('folder', 'addFolder', '新建目录')}</form>
+      <div class="remote-grid"></div></section></div>
       <div class="transfer-status"><span id="fileCount"></span><span>双击编辑文本 · 支持拖入目录</span>${conflictMenu(this.conflict)}</div><div id="jobs"></div>`
+    this.local.mount(async (name, revision) => {
+      if (!this.fileList || this.activeFile !== t.id) throw Error('请先打开远端目录')
+      await call('localUpload', {
+        id: t.id,
+        name,
+        revision,
+        dir: this.fileList.path,
+        conflict: this.conflict,
+      })
+    })
     const conflict = $<HTMLSelectElement>('select[name=conflict]', page)
     conflict.onchange = () => {
       this.conflict = conflict.value
@@ -116,6 +127,8 @@ export class Panels {
     }
     const path = $<HTMLInputElement>('#path')
     const go = (d: string) => void this.list(t, d)
+    $('[data-action=places]', page).onclick = () =>
+      void attempt(() => this.locations.show(t, $('[data-action=places]', page), go))
     $('form', page).onsubmit = (e) => {
       e.preventDefault()
       go(path.value)
@@ -155,6 +168,7 @@ export class Panels {
       const value = await call<Directory>('list', { id: t.id, dir })
       if (k !== this.refreshID) return
       this.fileList = value
+      this.locations.remember(t, value.path)
       t.fileDir = path.value = value.path
       root.innerHTML = `<div class="file-head file-line"><span>名称</span><span>大小</span><span>修改时间</span><span></span></div><div id="entries"></div>`
       const entries = $('#entries', root)
@@ -169,7 +183,7 @@ export class Panels {
           html += `<div class="file-line file-row" data-index="${i}">
           <button data-action="open" title="${esc(entry.name)}">${icon(entry.dir ? 'folder' : entry.link ? 'move' : 'file')}<span>${esc(entry.name)}</span></button>
           <span>${entry.dir ? '—' : bytes(entry.size)}</span><span>${entry.modified > 0 ? new Date(entry.modified).toLocaleString('zh-CN', { hour12: false }) : '—'}</span>
-          <div>${tool('rename', 'move', '重命名')}${entry.link ? '' : (entry.dir ? tool('open', 'open', '打开目录') : tool('edit', 'edit', '编辑文本')) + tool('download', 'down', entry.dir ? '下载整个目录' : '下载到本机')}</div></div>`
+          <div>${entry.mode && !entry.link ? tool('chmod', 'lock', '修改权限 · ' + entry.mode) : ''}${tool('rename', 'move', '重命名')}${entry.link ? '' : (entry.dir ? tool('open', 'open', '打开目录') : tool('edit', 'edit', '编辑文本')) + tool('download', 'down', entry.dir ? '下载整个目录' : '下载到本机')}</div></div>`
         }
         entries.insertAdjacentHTML('beforeend', html)
       }
@@ -194,6 +208,11 @@ export class Panels {
         const file = rows[Number(el.closest<HTMLElement>('[data-index]')!.dataset.index)]
         if (el.dataset.action === 'rename') void attempt(() => this.change(t, file.name))
         else if (file.link) toast('链接不会被自动跟随，请使用实际路径')
+        else if (el.dataset.action === 'chmod')
+          void attempt(async () => {
+            if ((await permissions(t, file, value.path)) && k === this.refreshID)
+              await this.list(t, value.path)
+          })
         else if (el.dataset.action === 'download')
           void attempt(async () => {
             if (
@@ -207,6 +226,7 @@ export class Panels {
             )
               return
             await call('download', {
+              revision: this.local.view?.revision || '',
               id: t.id,
               dir: value.path,
               name: file.name,
@@ -268,6 +288,7 @@ export class Panels {
     }
     if (this.hooks.page() !== 'transfer') return
     this.jobs(j)
+    if (j.direction === 'down' && j.status === 'done' && this.local.view) void this.local.navigate('refresh')
     const t = this.tab(j.session)
     if (t && t.id === this.activeFile && j.status === 'done' && j.direction === 'up') {
       clearTimeout(this.refreshJobs)
@@ -309,6 +330,17 @@ export class Panels {
       void attempt(async () => {
         const op = btn.dataset.action!
         const session = this.remotes().find((t) => peer(t) === job.peer)
+        if (op === 'retry' && !session) throw Error('请先连接原服务器 · ' + job.peer)
+        if (
+          op === 'retry' &&
+          !job.session &&
+          !(await confirmBox(
+            '继续上次的传输？',
+            [job.name, job.peer, '继续使用原来的路径和同名处理方式。'].join(' · '),
+            '继续传输',
+          ))
+        )
+          return
         if (op !== 'hide') await call(op, { id, name: session?.id || '' })
         if (op === 'hide' || op === 'discardJob') {
           this.transfers.delete(id)
@@ -316,68 +348,6 @@ export class Panels {
         }
       })
     }
-  }
-  private monitor() {
-    const page = $('#monitor'),
-      tabs = this.remotes().filter((t) => t.host.protocol === 'ssh')
-    const t = tabs.find((t) => t.id === this.monitorID) || tabs[0]
-    this.pause()
-    if (!t) {
-      this.empty(page, '服务器监控', '连接 Linux SSH 终端后可以查看 CPU、内存和磁盘使用情况。')
-      return
-    }
-    this.monitorID = t.id
-    page.innerHTML = `<div class="page-head"><h2>服务器监控</h2>${this.picker(tabs, t.id)}<span class="stretch"></span>${tool('refresh', 'refresh', '刷新')}</div>
-      <div class="stats-grid"></div><div class="stats-note">正在获取 Linux 系统指标…</div>`
-    $<HTMLSelectElement>('select', page).onchange = (e) => {
-      this.monitorID = (e.target as HTMLSelectElement).value
-      this.monitor()
-    }
-    const k = this.statsID
-    let busy = false
-    const tick = async () => {
-      if (busy || k !== this.statsID) return
-      clearTimeout(this.ticker)
-      busy = true
-      try {
-        const stats = await call<Record<string, number[]>>('stats', { id: t.id })
-        if (k !== this.statsID) return
-        const cpu = stats.CPU || [],
-          prev = this.cpu.get(t.id)
-        const diff = prev ? cpu[0] - prev[0] : 0
-        this.cpu.set(t.id, cpu)
-        const usage = prev && diff > 0 ? 100 * (1 - (cpu[1] - prev[1]) / diff) : NaN
-        const disk = stats.DISK || [],
-          mem = stats.MEM || []
-        const metric = (g: 'cpu' | 'ram' | 'disk', name: string, n: number, detail: string) => {
-          const p = Math.max(0, Math.min(100, n))
-          return `<div class="card metric">${icon(g)} ${name}<strong>${Number.isFinite(p) ? p.toFixed(1) + '%' : '—'}</strong><progress value="${p || 0}" max="100"></progress><small>${esc(detail)}</small></div>`
-        }
-        $('.stats-grid', page).innerHTML =
-          metric('cpu', 'CPU 使用率', usage, '负载 ' + (stats.LOAD || []).join('  ')) +
-          metric(
-            'ram',
-            '内存占用',
-            (100 * mem[1]) / mem[0],
-            bytes(mem[1] * 1024) + ' / ' + bytes(mem[0] * 1024),
-          ) +
-          metric(
-            'disk',
-            '根目录磁盘',
-            (100 * disk[1]) / disk[0],
-            disk.length ? bytes(disk[1] * 1024) + ' / ' + bytes(disk[0] * 1024) : '暂无数据',
-          )
-        $('.stats-note', page).textContent =
-          '上次刷新 ' + new Date().toLocaleTimeString('zh-CN') + '    ·    此页面打开时每 5 秒刷新'
-        this.ticker = window.setTimeout(tick, prev ? 5000 : 1300)
-      } catch (e) {
-        if (k === this.statsID) $('.stats-note', page).textContent = errText(e)
-      } finally {
-        busy = false
-      }
-    }
-    $('button', page).onclick = tick
-    void tick()
   }
   logs(live = false) {
     const page = $('#logs'),

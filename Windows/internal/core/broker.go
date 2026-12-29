@@ -71,24 +71,29 @@ type pending struct {
 }
 
 type Broker struct {
-	Logs     *Recordings
-	tlsRoots *x509.CertPool // nil uses the system trust store
-	ctx      context.Context
-	stop     context.CancelFunc
-	Store    *Store
-	mu       sync.Mutex
-	tabs     map[string]*endpoint
-	prompts  map[string]pending
-	jobs     map[string]*job
-	retries  map[string]*copyPlan
-	slots    chan struct{}
-	frames   chan Frame
-	workers  sync.WaitGroup
+	forwarding forwarding
+	Logs       *Recordings
+	tlsRoots   *x509.CertPool // nil uses the system trust store
+	ctx        context.Context
+	stop       context.CancelFunc
+	Store      *Store
+	mu         sync.Mutex
+	tabs       map[string]*endpoint
+	prompts    map[string]pending
+	jobs       map[string]*job
+	retries    map[string]*copyPlan
+	slots      chan struct{}
+	frames     chan Frame
+	workers    sync.WaitGroup
 }
 
 func NewBroker(s *Store) *Broker {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Broker{ctx: ctx, stop: cancel, Store: s, Logs: newRecordings(s), tabs: map[string]*endpoint{}, prompts: map[string]pending{}, jobs: map[string]*job{}, retries: map[string]*copyPlan{}, slots: make(chan struct{}, 4), frames: make(chan Frame, 96)}
+	b := &Broker{ctx: ctx, stop: cancel, Store: s, Logs: newRecordings(s), tabs: map[string]*endpoint{}, prompts: map[string]pending{}, jobs: map[string]*job{}, retries: map[string]*copyPlan{}, slots: make(chan struct{}, 4), frames: make(chan Frame, 96)}
+	if s != nil {
+		b.loadTransfers()
+	}
+	return b
 }
 
 // The bounded channel provides backpressure when WebView2 is rendering a
@@ -280,12 +285,17 @@ func (b *Broker) Input(id, data string) error {
 	}
 	t.mu.Lock()
 	w := t.writer
+	enc := t.host.Encoding
 	t.mu.Unlock()
 	if w == nil {
 		return errors.New("终端尚未就绪")
 	}
+	payload, err := encodeKeys(enc, data)
+	if err != nil {
+		return err
+	}
 	select {
-	case t.input <- []byte(data):
+	case t.input <- payload:
 		return nil
 	case <-t.ctx.Done():
 		return context.Canceled

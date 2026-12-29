@@ -23,6 +23,9 @@ export async function loadTest(page, addLocal, drag) {
     await $('#welcome').waitFor()
     await page.waitForTimeout(350)
   }
+  const count = Number(process.env.XTP_LOAD_TABS || 20)
+  assert.ok(Number.isInteger(count) && count >= 2 && count <= 40)
+  console.log('concurrent output test with', count, 'tabs')
   const start = await heap()
   const used = []
   const clean = []
@@ -56,7 +59,7 @@ export async function loadTest(page, addLocal, drag) {
       [round, lines],
       { timeout: 30000 },
     )
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < count; i++) {
       await tabs.nth(i).click()
       await page.waitForFunction(
         (s) => document.querySelector('.tab-view:not([hidden]) .xterm-rows').textContent.includes(s),
@@ -66,7 +69,7 @@ export async function loadTest(page, addLocal, drag) {
     }
   }
   for (let cycle = 0; cycle < 3; cycle++) {
-    for (let i = 0; i < 8; i++) await addLocal()
+    for (let i = 0; i < count; i++) await addLocal()
     const before = new Set(await tabs.evaluateAll((els) => els.map((v) => v.dataset.tab)))
     for (let n = 0; n < 4; n++) {
       const at = Date.now()
@@ -76,6 +79,7 @@ export async function loadTest(page, addLocal, drag) {
       console.log('load sample', cycle, n, Date.now() - at, 'ms', memory.join('/'))
     }
     for (let n = 0; n < 8; n++) {
+      await tabs.first().scrollIntoViewIfNeeded()
       await drag(tabs.first(), body.first(), 0.96, 0.55)
       assert.equal(await body.count(), 2)
       await drag($('.pane').nth(1).locator('[data-tab]').first(), body.first(), 0.5, 0.5)

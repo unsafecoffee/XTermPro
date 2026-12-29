@@ -2,6 +2,7 @@ import '@xterm/xterm/css/xterm.css'
 import './style.css'
 import './terminal.css'
 import './panels.css'
+import './preview.css'
 import {
   blankHost,
   call,
@@ -19,6 +20,8 @@ import {
 } from './api.ts'
 import { $, $$, esc, icon, tool, action, toast, attempt, popup, modal, wireIcons, type Glyph } from './ui.ts'
 import { background } from './walls.ts'
+import { spaces } from './spaces.ts'
+import { forwards } from './forwards.ts'
 import { Tab } from './terminal.ts'
 import { Library, ask } from './library.ts'
 import { Desk } from './desk.ts'
@@ -95,7 +98,7 @@ function status() {
   $('#status').innerHTML = t
     ? `<span class="state ${t.state}"><i class="dot"></i>${t.req.local ? '本地' : t.host.protocol.toUpperCase()}　${esc(t.description)}</span>
      <span class="cwd">${esc(t.cwd)}</span><span class="stretch"></span>${jobs ? `<button data-jobs>${icon('up')}传输中 ${jobs}</button>` : ''}
-     <span>${state}</span>${t.term ? `<span>${t.size}</span><span>UTF-8</span><button data-size title="恢复默认字号">${size} px</button>` : ''}`
+     <span>${state}</span>${t.term ? `<span>${t.size}</span><span>${t.host.encoding === 'gbk' ? 'GBK' : 'UTF-8'}</span><button data-size title="恢复默认字号">${size} px</button>` : ''}`
     : `<span class="state ready"><i class="dot"></i>就绪</span><span class="stretch"></span><span>${esc(data.hosts.length)} 个会话</span><span>Windows　·　${esc(version)}</span>`
   const job = $('[data-jobs]'),
     reset = $('[data-size]')
@@ -471,9 +474,18 @@ function consume(f: Frame) {
       break
   }
 }
+function waitForConnection(t: Tab, same: boolean) {
+  t.placeholder = true
+  t.end(
+    same ? '已恢复标签，等待连接' : '登录信息已更改，请确认后再连接',
+    () => reconnect(t),
+    undefined,
+    '连接',
+  )
+}
 async function boot() {
   wireIcons()
-  const init = await call<{ data: Snapshot; version: string; warning?: string }>('init')
+  const init = await call<{ data: Snapshot; version: string; warning?: string; pending?: Transfer[] }>('init')
   data = init.data
   version = init.version
   size = data.settings.size
@@ -496,7 +508,9 @@ async function boot() {
         else page(key)
       }),
   )
+  const openForwards = () => void attempt(() => forwards(() => desk.all, desk.current))
   desk = new Desk({
+    forwards: openForwards,
     close: (t) => void attempt(() => closeTab(t)),
     duplicate,
     add: () => local(),
@@ -505,14 +519,52 @@ async function boot() {
     settings: () => preferences(),
     editor: () => void library.edit(),
   })
+  $('#spaces').onclick = () =>
+    void attempt(() =>
+      spaces({
+        desk,
+        hosts: () => data.hosts,
+        make: makeTab,
+        wait: waitForConnection,
+        before: () => {
+          composer.clearScope()
+          page('sessionView')
+        },
+        start: (tabs) => {
+          for (const t of desk.all) t.setFont(size)
+          pending.push(...tabs)
+          startMore()
+        },
+      }),
+    )
   library = new Library({
+    forwards: openForwards,
     data: () => data,
     reload,
     connect: openHost,
+    connectMany: (hosts) => {
+      if (desk.tabs.size + hosts.length > 128) {
+        toast('最多同时打开 128 个标签页')
+        return
+      }
+      page('sessionView')
+      composer.stopSync(true)
+      for (const h of hosts) {
+        const t = makeTab({ profile: h.id }, h)
+        desk.tabs.set(t.id, t)
+        desk.layout.add(t.id)
+        t.setFont(size)
+        pending.push(t)
+      }
+      desk.render()
+      startMore()
+    },
     active: () => desk.current?.host.id || '',
     ids: () => new Set(desk.all.filter((t) => t.state === 'ready').map((t) => t.host.id)),
   })
   panels = new Panels({
+    settings: () => data.settings,
+    monitorSettings: () => preferences(9),
     logSettings: () => preferences(8),
     tabs: () => desk.all,
     current: () => desk.current,
@@ -521,6 +573,7 @@ async function boot() {
     terminal: (id) => desk.select(id),
     status,
   })
+  for (const job of init.pending || []) panels.progress(job)
   settings = new Preferences({
     flush: () => workspace.flush(),
     exitAfterRestore: () => {
@@ -551,6 +604,20 @@ async function boot() {
   $('#min').onclick = () => window.runtime.WindowMinimise()
   $('#maximize').onclick = () => window.runtime.WindowToggleMaximise()
   $('#exit').onclick = () => void workspace.flush().then(() => window.runtime.Quit())
+  // A per-monitor DPI change need not resize the CSS box. Let xterm refresh
+  // its cell metrics first, then fit only visible panes on the next frame.
+  function watchResolution() {
+    const media = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+    media.addEventListener(
+      'change',
+      () => {
+        watchResolution()
+        desk.all.forEach((t) => t.resize())
+      },
+      { once: true },
+    )
+  }
+  watchResolution()
   window.addEventListener('pagehide', () => void workspace.flush())
   $('#local').onclick = () => local()
   $('#shells').onclick = () =>
@@ -612,13 +679,7 @@ async function boot() {
       const t = makeTab(req, host)
       desk.tabs.set(t.id, t)
       if (data.settings.startup === 'connect' && same) pending.push(t)
-      else
-        t.end(
-          same ? '已恢复标签，等待连接' : '登录信息已更改，请确认后再连接',
-          () => reconnect(t),
-          undefined,
-          '连接',
-        )
+      else waitForConnection(t, same)
       return t.id
     })
     if (skipped) toast(`已跳过 ${skipped} 个被删除的会话`)

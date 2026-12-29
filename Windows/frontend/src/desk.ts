@@ -3,6 +3,7 @@ import { Tab } from './terminal.ts'
 import { $, $$, esc, icon, tool, popup, toast, type Item } from './ui.ts'
 
 type Hooks = {
+  forwards: () => void
   close: (tab: Tab) => void
   duplicate: (tab: Tab, side?: Side) => void
   add: () => void
@@ -227,6 +228,9 @@ export class Desk {
         popup(e, [
           { label: '复制标签', icon: 'copy', run: () => this.hooks.duplicate(t) },
           ...this.splitMenu(t),
+          ...(t.host.protocol === 'ssh'
+            ? [{ label: 'SSH 端口转发', icon: 'connect' as const, run: this.hooks.forwards }]
+            : []),
           { label: '查找终端内容', icon: 'search', run: () => t.search(), divider: true },
           { label: '关闭此标签', icon: 'x', danger: true, run: () => this.hooks.close(t) },
         ])

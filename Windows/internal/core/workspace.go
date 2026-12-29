@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 )
 
 // Only store identities and proportions. Neither terminal output, command
@@ -147,4 +149,70 @@ func (s *Store) loadLayoutLocked() (*WindowLayout, error) {
 		return nil, errLayout
 	}
 	return &w, nil
+}
+
+// Named layouts use the same protected store as the inventory. No shell
+// history, live tab IDs, input scope or connection intent is persisted.
+type NamedLayout struct {
+	Name   string       `json:"name"`
+	Layout WindowLayout `json:"layout"`
+}
+
+func (w WindowLayout) clone() WindowLayout {
+	w.Tabs = slices.Clone(w.Tabs)
+	var tree func(*Pane) *Pane
+	tree = func(p *Pane) *Pane {
+		if p == nil {
+			return nil
+		}
+		q := *p
+		q.Tabs = slices.Clone(p.Tabs)
+		q.A = tree(p.A)
+		q.B = tree(p.B)
+		return &q
+	}
+	w.Root = tree(w.Root)
+	return w
+}
+func (s *Store) Spaces() []NamedLayout {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := []NamedLayout{}
+	for _, space := range s.data.Spaces {
+		if space.Layout.valid() && space.Layout.Root != nil {
+			result = append(result, NamedLayout{space.Name, space.Layout.clone()})
+		}
+	}
+	return result
+}
+func (s *Store) SaveSpace(name string, w WindowLayout, replace bool) error {
+	name = strings.TrimSpace(name)
+	if name == "" || !validText(name) || len([]rune(name)) > 64 {
+		return errors.New("请填写 1 到 64 字的工作区名称")
+	}
+	if !w.valid() || w.Root == nil {
+		return errLayout
+	}
+	return s.change(func(d *state) error {
+		for i, sp := range d.Spaces {
+			if strings.EqualFold(sp.Name, name) {
+				if !replace {
+					return errors.New("同名工作区已存在，可在列表中选择更新")
+				}
+				d.Spaces[i].Layout = w.clone()
+				return nil
+			}
+		}
+		if len(d.Spaces) >= 64 {
+			return errors.New("最多可保存 64 个工作区")
+		}
+		d.Spaces = append(d.Spaces, NamedLayout{name, w.clone()})
+		return nil
+	})
+}
+func (s *Store) RemoveSpace(name string) error {
+	return s.change(func(d *state) error {
+		d.Spaces = slices.DeleteFunc(d.Spaces, func(sp NamedLayout) bool { return sp.Name == name })
+		return nil
+	})
 }

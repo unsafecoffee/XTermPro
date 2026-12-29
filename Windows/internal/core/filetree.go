@@ -162,6 +162,12 @@ func (j *job) scan(c fsClient) error {
 }
 func (j *job) execute(c fsClient) error {
 	p := j.plan
+	if p.parentID != "" && identityAt(filepath.Dir(p.Local)) != p.parentID {
+		return errors.New("本地父目录已变化，请重新选择")
+	}
+	if e := p.checkPart(); e != nil {
+		return e
+	}
 	if p.nodes == nil {
 		j.Phase = "扫描中"
 		if p.Directory {
@@ -196,6 +202,7 @@ func (j *job) execute(c fsClient) error {
 		p.done, p.files, p.skipped = j.Done, j.Files, j.Skipped
 		p.temp = ""
 		p.tempInfo = nil
+		p.tempID = ""
 	}
 	return nil
 }

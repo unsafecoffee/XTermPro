@@ -44,7 +44,7 @@
             ><input
               id="query"
               type="search"
-              placeholder="搜索名称、IP 或标签"
+              placeholder="搜索 IP、拼音或标签"
               aria-label="搜索会话"
               spellcheck="false"
           /></label>
@@ -58,15 +58,18 @@
           </div>
           <div class="list-title">
             <button id="all">全部会话<span id="total"></span></button><span class="stretch"></span>
+            <button class="icon" id="addGroup" title="新建分组"><i data-icon="addFolder"></i></button>
             <button class="icon" id="library" title="导入和导出会话"><i data-icon="more"></i></button>
             <button class="icon" id="add" title="新建会话"><i data-icon="plus"></i></button>
           </div>
+          <div id="pickBar" hidden></div>
           <div id="hosts"></div>
           <div class="side-bottom">
             <button id="addSession" class="tint"><i data-icon="plus"></i>新建会话</button>
             <div class="tools">
               <button id="credentials" title="公共凭据"><i data-icon="key"></i>公共凭据</button>
               <span class="stretch"></span>
+              <button class="icon" id="spaces" title="工作区"><i data-icon="layers"></i></button>
               <button class="icon" id="theme" title="切换浅色或深色主题"><i data-icon="sun"></i></button>
               <button class="icon" id="manage" title="管理服务器"><i data-icon="sliders"></i></button>
             </div>

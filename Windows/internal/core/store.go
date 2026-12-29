@@ -18,6 +18,7 @@ import (
 )
 
 type Snapshot struct {
+	Groups      []string          `json:"groups,omitempty"`
 	Settings    Settings          `json:"settings"`
 	Hosts       []Host            `json:"hosts"`
 	Credentials []Credential      `json:"credentials"`
@@ -25,12 +26,16 @@ type Snapshot struct {
 }
 
 type state struct {
+	Forwards  []Forward           `json:"forwards,omitempty"`
+	Bookmarks map[string][]string `json:"bookmarks,omitempty"`
+	Spaces    []NamedLayout       `json:"spaces,omitempty"`
 	Snapshot
 	Secrets        map[string]string `json:"secrets"`
 	AlternateImage bool              `json:"alternateImage,omitempty"`
 }
 
 type Store struct {
+	colors     colorCache
 	recoveryMu sync.Mutex
 	layoutMu   sync.Mutex
 	mu         sync.RWMutex
@@ -50,7 +55,7 @@ func OpenStore(dir string, p Protector) (*Store, error) {
 	s := &Store{file: filepath.Join(dir, "profiles.dat"), p: p}
 	f, err := os.Open(s.file)
 	if errors.Is(err, os.ErrNotExist) {
-		s.data = state{Snapshot: Snapshot{defaults(), []Host{}, []Credential{}, map[string]string{}}, Secrets: map[string]string{}}
+		s.data = state{Snapshot: Snapshot{Settings: defaults(), Hosts: []Host{}, Credentials: []Credential{}, Pins: map[string]string{}}, Secrets: map[string]string{}}
 		return s, nil
 	}
 	if err != nil {
@@ -76,10 +81,12 @@ func OpenStore(dir string, p Protector) (*Store, error) {
 }
 
 func (s Snapshot) clone() Snapshot {
+	s.Groups = slices.Clone(s.Groups)
 	s.Hosts = slices.Clone(s.Hosts)
 	s.Credentials = slices.Clone(s.Credentials)
 	s.Pins = maps.Clone(s.Pins)
 	s.Settings.Commands = slices.Clone(s.Settings.Commands)
+	s.Settings.Rules = slices.Clone(s.Settings.Rules)
 	return s
 }
 func (s *Store) Snapshot() Snapshot {
@@ -94,6 +101,7 @@ func (s *Store) Options() Settings {
 	defer s.mu.RUnlock()
 	v := s.data.Settings
 	v.Commands = slices.Clone(v.Commands)
+	v.Rules = slices.Clone(v.Rules)
 	return v
 }
 
@@ -110,7 +118,12 @@ func (s *Store) changeWithImage(photo []byte, apply func(*state) error) error {
 	return s.commitLocked(photo, apply)
 }
 func (s *Store) commitLocked(photo []byte, apply func(*state) error) error {
-	next := state{Snapshot: s.data.Snapshot.clone(), Secrets: maps.Clone(s.data.Secrets), AlternateImage: s.data.AlternateImage}
+	next := s.data
+	next.Forwards = slices.Clone(s.data.Forwards)
+	next.Bookmarks = maps.Clone(s.data.Bookmarks)
+	next.Snapshot = s.data.Snapshot.clone()
+	next.Secrets = maps.Clone(s.data.Secrets)
+	next.Spaces = slices.Clone(s.data.Spaces)
 	if err := apply(&next); err != nil {
 		return err
 	}
@@ -200,6 +213,7 @@ func (s *Store) Preferences(v Settings, image []byte) error {
 	}
 	return s.changeWithImage(image, func(d *state) error {
 		v.Commands = slices.Clone(v.Commands)
+		v.Rules = slices.Clone(v.Rules)
 		d.Settings = v
 		return nil
 	})
@@ -448,9 +462,9 @@ func (s *Store) succeeded(h Host, pass string, remember bool) (Host, error) {
 func (s *Store) CSV() ([]byte, error) {
 	b := bytes.NewBufferString("\ufeff")
 	w := csv.NewWriter(b)
-	_ = w.Write([]string{"name", "host", "port", "user", "protocol", "group", "tags"})
+	_ = w.Write([]string{"name", "host", "port", "user", "protocol", "group", "tags", "room", "rack", "model", "note", "encoding"})
 	for _, h := range s.Snapshot().Hosts {
-		row := []string{h.Name, h.Host, strconv.Itoa(h.Port), h.User, h.Protocol, h.Group, h.Tags}
+		row := []string{h.Name, h.Host, strconv.Itoa(h.Port), h.User, h.Protocol, h.Group, h.Tags, h.Room, h.Rack, h.Model, h.Note, h.Encoding}
 		for i, x := range row {
 			if strings.ContainsAny(first(x), "=+-@'") {
 				row[i] = "'" + x
@@ -481,12 +495,16 @@ func (s *Store) ImportCSV(data []byte) (int, error) {
 	}
 	cols := map[string]int{}
 	for i, item := range header {
-		cols[strings.ToLower(strings.TrimSpace(item))] = i
+		key := columnName(item)
+		if _, ok := cols[key]; ok && key != "" {
+			return 0, fmt.Errorf("表头重复 · %s", key)
+		}
+		cols[key] = i
 	}
 	_, hasHost := cols["host"]
 	_, hasUser := cols["user"]
 	if !hasHost || !hasUser {
-		return 0, errors.New("CSV 必须有 host 和 user 列")
+		return 0, errors.New("表格必须有服务器地址和用户名两列（host、user）")
 	}
 	var entries []Host
 	for line := 2; ; line++ {
@@ -508,6 +526,7 @@ func (s *Store) ImportCSV(data []byte) (int, error) {
 			return ""
 		}
 		h := Host{ID: newID(), Host: col("host"), Name: col("name"), User: col("user"), Group: col("group"), Tags: col("tags"), Protocol: strings.ToLower(col("protocol"))}
+		h.Note, h.Room, h.Rack, h.Model, h.Encoding = col("note"), col("room"), col("rack"), col("model"), strings.ReplaceAll(strings.ToLower(col("encoding")), "-", "")
 		if col("port") != "" {
 			h.Port, e = strconv.Atoi(col("port"))
 			if e != nil || h.Port == 0 {

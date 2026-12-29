@@ -3,6 +3,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import { call, type Connect, type Host, type Settings, endpoint, fileOnly, shellName, uid } from './api.ts'
 import { confirmBox, toast, $, icon, tool, attempt } from './ui.ts'
+import { Highlights, fontFor } from './highlights.ts'
 import { isLight } from './walls.ts'
 
 export const termTheme = (light: boolean): ITheme => ({
@@ -42,6 +43,7 @@ const font = 'Cascadia Mono, Consolas, "SFMono-Regular", Menlo, "Microsoft YaHei
 
 export class Tab {
   id = uid()
+  placeholder = false
   state: 'connecting' | 'ready' | 'ended' = 'connecting'
   cwd = ''
   fileDir = ''
@@ -55,6 +57,7 @@ export class Tab {
   term?: Terminal
   fit?: FitAddon
   find?: SearchAddon
+  private colors?: Highlights
   private searchBox?: HTMLElement
   private observer?: ResizeObserver
   private nextFit = 0
@@ -106,19 +109,19 @@ export class Tab {
     const s = this.hooks.settings()
     const term = (this.term = new Terminal({
       allowTransparency: true,
-      fontFamily: font,
+      fontFamily: fontFor(s, font),
       fontSize: s.size,
-      lineHeight: 1.12,
+      lineHeight: (s.lineHeight || 112) / 100,
       scrollback: s.history,
-      cursorBlink: false,
+      cursorBlink: !!s.blink,
       theme: termTheme(isLight(s)),
-      cursorStyle: 'block',
+      cursorStyle: s.cursor || 'block',
       cursorInactiveStyle: 'outline',
       rightClickSelectsWord: false,
       wordSeparator: ' ()[]{}\'"\x60<>|,;，；（）【】\t',
       macOptionIsMeta: false,
       linkHandler: { activate: () => {} },
-      allowProposedApi: false,
+      allowProposedApi: true,
       logLevel: 'off',
       minimumContrastRatio: 1,
     }))
@@ -127,6 +130,8 @@ export class Tab {
     term.loadAddon(this.fit)
     term.loadAddon(this.find)
     term.open(this.frame)
+    this.colors = new Highlights(term, () => !this.closed && !this.view.hidden && this.frame.clientHeight > 0)
+    this.colors.configure(s)
     term.parser.registerOscHandler(7, (data) => {
       try {
         const u = new URL(data)
@@ -225,6 +230,12 @@ export class Tab {
     if (this.term) {
       this.term.options.theme = termTheme(isLight(s))
       this.term.options.scrollback = s.history
+      this.term.options.fontFamily = fontFor(s, font)
+      this.term.options.lineHeight = (s.lineHeight || 112) / 100
+      this.term.options.cursorStyle = s.cursor || 'block'
+      this.term.options.cursorBlink = !!s.blink
+      this.colors?.configure(s)
+      this.resize()
       this.setFont(zoom)
     }
   }
@@ -236,6 +247,7 @@ export class Tab {
   }
   resize() {
     if (this.view.hidden || this.closed || !this.fit) return
+    this.colors?.request()
     this.flushOutput()
     cancelAnimationFrame(this.nextFit)
     this.nextFit = requestAnimationFrame(() => {
@@ -428,6 +440,7 @@ export class Tab {
     this.observer?.disconnect()
     cancelAnimationFrame(this.nextFit)
     clearTimeout(this.selectTimer)
+    this.colors?.dispose()
     this.term?.dispose()
     this.view.remove()
     if (this.state !== 'ended') void call('close', { id: this.id }).catch((e) => toast(e, true))

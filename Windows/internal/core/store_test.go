@@ -216,3 +216,60 @@ func TestDirectoryQuoting(t *testing.T) {
 		t.Fatal("unsafe shell path")
 	}
 }
+func TestPreviewThreeUpgrade(t *testing.T) {
+	// Construct the previous wire format explicitly. The temporary protector
+	// is the only substitution for Windows DPAPI on the cross-build host.
+	key := memoryKey()
+	dir := t.TempDir()
+	password := newID()
+	secret, err := protect(key, password)
+	must(t, err)
+	body := fmt.Sprintf(`{
+		"settings":{"theme":"light","shell":"powershell","size":17,"history":10000,"autoCopy":true,"rightPaste":true,
+		  "confirmClose":true,"remember":true,"wallpaper":"liyue","opacity":22,"wordPattern":"","startup":"layout",
+		  "commands":[{"name":"目录","text":"pwd"}],"reconnect":true,"retryCount":3,"retrySeconds":5,"logOutput":true,
+		  "logDays":30,"logMB":100,"checkDaily":false,"updateTrack":"preview"},
+		"hosts":[{"id":"11111111111111111111111111111111","host":"preview.example.org","user":"tester","port":2222,
+		  "credential":"22222222222222222222222222222222","name":"测试服务","protocol":"ssh","group":"演示","starred":true}],
+		"credentials":[{"id":"22222222222222222222222222222222","name":"共享","user":"tester","saved":true}],
+		"pins":{"preview.example.org:2222":"test-fingerprint"},
+		"secrets":{"22222222222222222222222222222222":%q}
+	}`, secret)
+	raw, err := key.Seal([]byte(body))
+	must(t, err)
+	file := dir + string(os.PathSeparator) + "profiles.dat"
+	source := append([]byte("XTPW\x01"), raw...)
+	must(t, os.WriteFile(file, source, 0600))
+	s, err := OpenStore(dir, key)
+	must(t, err)
+	data, err := os.ReadFile(file)
+	must(t, err)
+	if !bytes.Equal(data, source) {
+		t.Fatal("upgrade rewrote the file on open")
+	}
+	check := func(s *Store) {
+		v := s.Snapshot()
+		if len(v.Hosts) != 1 || len(v.Credentials) != 1 || !v.Hosts[0].Starred ||
+			v.Pins["preview.example.org:2222"] != "test-fingerprint" || v.Settings.Wallpaper != "liyue" ||
+			v.Settings.Theme != "light" || len(v.Settings.Commands) != 1 || v.Settings.Commands[0].Text != "pwd" ||
+			!v.Settings.Reconnect || !v.Settings.LogOutput || v.Settings.MonitorBackground || v.Settings.MonitorNotify {
+			t.Fatal("Preview 3 configuration changed")
+		}
+		value, e := s.secret(v.Hosts[0])
+		must(t, e)
+		if value != password {
+			t.Fatal("shared credential was lost")
+		}
+	}
+	check(s)
+	must(t, s.Group("", "测试 / 预览"))
+	opt := s.Options()
+	opt.Cursor = "bar"
+	must(t, s.Preferences(opt, nil))
+	s, err = OpenStore(dir, key)
+	must(t, err)
+	check(s)
+	if s.Options().Cursor != "bar" || len(s.Snapshot().Groups) == 0 {
+		t.Fatal("new preferences lost")
+	}
+}

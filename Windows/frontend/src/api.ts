@@ -1,5 +1,10 @@
 export type Protocol = 'ssh' | 'sftp' | 'ftp' | 'ftps' | 'local'
 export interface Host {
+  note?: string
+  room?: string
+  rack?: string
+  model?: string
+  encoding?: string
   id: string
   name: string
   host: string
@@ -23,7 +28,20 @@ export interface Credential {
   ranges: string
   saved: boolean
 }
+export type HighlightRule = { pattern: string; color: string; regex: boolean }
 export interface Settings {
+  monitorEvery?: number
+  monitorBackground?: boolean
+  monitorNotify?: boolean
+  limitCPU?: number
+  limitMem?: number
+  limitDisk?: number
+  font?: string
+  lineHeight?: number
+  cursor?: 'block' | 'bar' | 'underline'
+  blink?: boolean
+  highlight?: boolean
+  rules?: HighlightRule[]
   theme: 'dark' | 'light'
   shell: string
   size: number
@@ -47,6 +65,7 @@ export interface Settings {
   updateTrack: string
 }
 export interface Snapshot {
+  groups?: string[]
   hosts: Host[]
   credentials: Credential[]
   settings: Settings
@@ -91,6 +110,7 @@ export interface Transfer {
   error?: string
 }
 export interface Entry {
+  mode?: string
   name: string
   dir: boolean
   link: boolean

@@ -35,9 +35,13 @@ for arch, code in (('x64',0x8664),('arm64',0xaa64)):
             assert z.read('XTerm Pro/'+name)==b,(arch,name)
         assert z.read('XTerm Pro/LICENSE.txt')==(root.parent/'LICENSE').read_bytes()
         notices=z.read('XTerm Pro/THIRD-PARTY.txt')
-        for dep in (b'@xterm/xterm',b'golang.org/x/crypto',b'github.com/wailsapp/wails',b'lucide'):
+        for dep in (b'@xterm/xterm',b'golang.org/x/crypto',b'github.com/wailsapp/wails',b'lucide',
+                    b'pinyin-pro ',b'diff ',b'golang.org/x/text '):
             assert dep in notices,dep
+        assert version in z.read('XTerm Pro/README.txt').decode('utf-8-sig')
         app=z.read('XTerm Pro/XTerm Pro.exe')
+        assert version.encode('utf-16le') in app
+        assert version.encode('utf-16le') in installer.read_bytes()
         offset,=struct.unpack_from('<I',app,0x3c)
         assert app[:2]==b'MZ' and app[offset:offset+4]==b'PE\x00\x00'
         assert struct.unpack_from('<H',app,offset+4)[0]==code

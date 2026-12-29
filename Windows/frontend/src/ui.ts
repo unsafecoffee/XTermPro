@@ -207,10 +207,17 @@ export function toast(msg: unknown, error = false) {
   setTimeout(() => e.remove(), error ? 6500 : 3200)
 }
 export function attempt<T>(task: () => T | Promise<T>) {
+  const dialog = document.activeElement?.closest<HTMLDialogElement>('dialog[open]')
+  const error = dialog?.querySelector<HTMLElement>('.form-error')
+  if (error) error.hidden = true
   return Promise.resolve()
     .then(task)
     .catch((e) => {
-      toast(e, true)
+      if (error && dialog?.open) {
+        error.textContent = errText(e).slice(0, 700)
+        error.hidden = false
+        error.scrollIntoView({ block: 'nearest' })
+      } else toast(e, true)
       return undefined
     })
 }
@@ -225,7 +232,7 @@ type ModalOptions = {
   only?: boolean
   canDismiss?: () => Promise<boolean>
   init?: (form: HTMLFormElement, finish: (ok: boolean) => void) => void
-  save?: (form: HTMLFormElement) => Promise<void> | void
+  save?: (form: HTMLFormElement) => Promise<void | false> | void | false
 }
 export function modal(opts: ModalOptions): Promise<boolean> {
   dismissMenu()
@@ -263,8 +270,12 @@ export function modal(opts: ModalOptions): Promise<boolean> {
       const submit = $<HTMLButtonElement>('[type=submit]', form)
       submit.disabled = true
       try {
-        await opts.save?.(form)
+        const saved = await opts.save?.(form)
         pending = false
+        if (saved === false) {
+          submit.disabled = false
+          return
+        }
         complete(true)
       } catch (e) {
         err.hidden = false

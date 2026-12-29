@@ -102,6 +102,10 @@ export class Composer {
       (t) => t.isShell && t.state === 'ready' && t.host.protocol === this.current()?.host.protocol,
     )
   }
+  clearScope() {
+    this.stopSync(true)
+    this.resetTargets()
+  }
   private resetTargets() {
     this.selection.clear()
     this.mode = 'one'

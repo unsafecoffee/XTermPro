@@ -35,6 +35,8 @@ type CopyRequest struct {
 	Directory bool
 }
 type copyPlan struct {
+	tempID, parentID string
+	progress         int64
 	CopyRequest
 	peer                  string
 	key                   string
@@ -53,7 +55,7 @@ type job struct {
 	tab         *endpoint
 	fs          *files
 	plan        *copyPlan
-	intent      atomic.Int32 // 1 = pause, 2 = explicitly cancel
+	intent      atomic.Int32 // 1 = pause, 2 = explicitly cancel, 3 = completing
 	start, last time.Time
 	sent        int64
 }
@@ -75,14 +77,13 @@ func (b *Broker) Cancel(id string) { b.interrupt(id, 2) }
 func (b *Broker) Pause(id string)  { b.interrupt(id, 1) }
 func (b *Broker) interrupt(id string, how int32) {
 	b.mu.Lock()
-	if j := b.jobs[id]; j != nil {
-		j.intent.Store(how)
+	if j := b.jobs[id]; j != nil && j.intent.CompareAndSwap(0, how) {
 		j.stop()
 	}
 	b.mu.Unlock()
 }
 func (j *job) keepPartial() bool {
-	return j.plan.Conflict != "fail" && j.intent.Load() != 2 && j.tab.broker.ctx.Err() == nil
+	return j.plan.Conflict != "fail" && j.intent.Load() != 2
 }
 func (b *Broker) Transfer(id, direction, remote, local string) (string, error) {
 	ids, err := b.Queue([]CopyRequest{{Session: id, Direction: direction, Remote: remote, Local: local, Conflict: "fail"}})
@@ -130,7 +131,7 @@ func prepareCopy(req CopyRequest, t *endpoint) (*copyPlan, error) {
 	default:
 		return nil, errors.New("未知的同名处理方式")
 	}
-	return &copyPlan{CopyRequest: req, peer: peer, key: dest}, nil
+	return &copyPlan{CopyRequest: req, peer: peer, key: dest, parentID: identityAt(filepath.Dir(req.Local))}, nil
 }
 
 // Validate the entire request before starting any writes. A distribution
@@ -203,6 +204,9 @@ func (b *Broker) Retry(id, session string, discard bool) (err error) {
 		defer func() {
 			b.mu.Lock()
 			if err == nil {
+				err = b.Store.forgetTransfer(id)
+			}
+			if err == nil {
 				delete(b.retries, id)
 			}
 			p.removing = false
@@ -212,6 +216,12 @@ func (b *Broker) Retry(id, session string, discard bool) (err error) {
 			return nil
 		}
 		if p.Direction == "down" {
+			if e := p.checkPart(); e != nil {
+				if errors.Is(e, errChangedPart) {
+					return nil
+				}
+				return e
+			}
 			err := p.removeLocalPart()
 			if errors.Is(err, errChangedPart) {
 				// The original part is gone. Forget the job without deleting
@@ -256,6 +266,20 @@ func (j *job) run() {
 	case <-j.ctx.Done():
 		err = j.ctx.Err()
 	}
+
+	// Freeze pause/cancel before persisting. A click during the disk write
+	// must not leave a cancelled entry to reappear on the next launch.
+	j.intent.CompareAndSwap(0, 3)
+	var saveErr error
+	if err != nil && j.keepPartial() {
+		j.plan.progress = max(j.plan.done, min(j.Done, j.plan.total))
+		saveErr = j.checkpoint()
+		if saveErr != nil {
+			_ = b.Store.forgetTransfer(j.ID)
+		}
+	} else {
+		_ = b.Store.forgetTransfer(j.ID)
+	}
 	b.mu.Lock()
 	delete(b.jobs, j.ID)
 	j.Rate = 0
@@ -275,6 +299,9 @@ func (j *job) run() {
 		}
 	}
 	if err != nil && j.keepPartial() {
+		if saveErr != nil {
+			j.Error = "无法保存断点，仅本次运行可继续"
+		}
 		b.retries[j.ID] = j.plan
 	}
 	b.mu.Unlock()

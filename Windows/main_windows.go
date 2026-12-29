@@ -38,12 +38,12 @@ type native struct {
 
 func (n *native) context() context.Context { n.mu.RLock(); defer n.mu.RUnlock(); return n.ctx }
 func (n *native) pick(kind string) ([]string, error) {
-	opts := wr.OpenDialogOptions{Title: map[string]string{"files": "选择上传文件", "key": "选择 SSH 私钥", "csv": "导入服务器 CSV", "xtp": "选择 Mac 版 XTerm Pro 备份", "image": "选择终端背景"}[kind]}
+	opts := wr.OpenDialogOptions{Title: map[string]string{"files": "选择上传文件", "key": "选择 SSH 私钥", "csv": "导入服务器 CSV 或 Excel", "xtp": "选择 Mac 版 XTerm Pro 备份", "image": "选择终端背景"}[kind]}
 	switch kind {
 	case "files":
 		return wr.OpenMultipleFilesDialog(n.context(), opts)
-	case "folder", "destination":
-		opts.Title = map[string]string{"folder": "选择要上传的目录", "destination": "选择下载目录的保存位置"}[kind]
+	case "folder", "destination", "panel":
+		opts.Title = map[string]string{"panel": "选择本地面板的根目录", "folder": "选择要上传的目录", "destination": "选择下载目录的保存位置"}[kind]
 		dir, err := wr.OpenDirectoryDialog(n.context(), opts)
 		if dir == "" {
 			return nil, err
@@ -55,7 +55,8 @@ func (n *native) pick(kind string) ([]string, error) {
 	case "xtp":
 		opts.Filters = []wr.FileFilter{{DisplayName: "XTerm Pro", Pattern: "*.xtp"}}
 	case "csv":
-		opts.Filters = []wr.FileFilter{{DisplayName: "CSV", Pattern: "*.csv"}}
+		opts.Title = "导入服务器清单"
+		opts.Filters = []wr.FileFilter{{DisplayName: "Excel 或 CSV", Pattern: "*.xlsx;*.csv"}}
 	case "image":
 		opts.Filters = []wr.FileFilter{{DisplayName: "PNG / JPEG", Pattern: "*.png;*.jpg;*.jpeg"}}
 	}
@@ -159,7 +160,9 @@ func start() error {
 		}
 		return cmd.Process.Release()
 	}
-	desk := &Desktop{engine: broker, ui: ui, checkEnvironment: checkEnvironment, updates: u, startupWarning: warning}
+	alerts := &alertIcon{}
+	defer alerts.close()
+	desk := &Desktop{notify: alerts.show, engine: broker, ui: ui, checkEnvironment: checkEnvironment, updates: u, startupWarning: warning}
 	messages := winopts.DefaultMessages()
 	messages.DownloadPage = "XTerm Pro 需要 Microsoft Edge WebView2 Runtime。是否打开微软官方下载页？请安装最新版后重新打开 XTerm Pro。\n运行库基线 "
 	messages.MissingRequirements = "请安装或更新 WebView2 Runtime"

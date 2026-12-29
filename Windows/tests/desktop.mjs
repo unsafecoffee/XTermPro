@@ -2,6 +2,7 @@ import { chromium, firefox } from 'playwright'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { preview4 } from './preview4.mjs'
 import net from 'node:net'
 import { execFileSync } from 'node:child_process'
 const { XTP_UI_URL: url, XTP_UI_TOKEN: token, XTP_UI_DIR: dir } = process.env
@@ -359,6 +360,8 @@ try {
   await $('[data-tab] [data-action=close]').first().click()
   await $('#welcome').waitFor()
   console.log('Passed drag-to-end, nested dock, focus, batch and close')
+  const p4 = preview4(page, shot)
+  await p4.look()
   if (process.env.XTP_STRESS === '1' && engine === chromium) {
     const { loadTest } = await import('./load.mjs')
     await loadTest(page, addLocal, drag)
@@ -408,6 +411,52 @@ try {
     await drag(focusTab(0), $('.pane-body'), 0.97, 0.3)
     assert.equal(await $('.pane').count(), 2)
     await shot('06-split')
+    if (engine === chromium) {
+      const session = await page.context().newCDPSession(page)
+      try {
+        for (const [deviceScaleFactor, width, height] of [
+          [1.25, 920, 600],
+          [1.5, 920, 600],
+          [2, 1400, 875],
+          [1, 1400, 875],
+        ]) {
+          await session.send('Emulation.setDeviceMetricsOverride', {
+            deviceScaleFactor,
+            width,
+            height,
+            mobile: false,
+          })
+          await page.waitForFunction((scale) => window.devicePixelRatio === scale, deviceScaleFactor)
+          await page.waitForFunction(() => {
+            const screens = [...document.querySelectorAll('.pane .xterm-screen')].filter(
+              (el) => el.clientWidth,
+            )
+            return (
+              screens.length === 2 &&
+              screens.every((el) => {
+                const b = el.getBoundingClientRect()
+                const f = el.closest('.terminal-frame').getBoundingClientRect()
+                return (
+                  b.width > 180 &&
+                  b.height > 120 &&
+                  b.right <= f.right + 1 &&
+                  b.bottom <= f.bottom + 1 &&
+                  f.right <= innerWidth + 1 &&
+                  f.bottom <= innerHeight + 1 &&
+                  f.width - b.width < 64 &&
+                  f.height - b.height < 60
+                )
+              })
+            )
+          })
+        }
+        console.log('Passed 100%, 125%, 150%, 200% split pane DPI and small window fit')
+      } finally {
+        await session.send('Emulation.clearDeviceMetricsOverride')
+        await session.detach()
+      }
+    }
+    await p4.forwards()
     await $('#nav [data-action=transfer]').click()
     await $('.file-row').first().waitFor()
     await $('#transfer [data-action=upload]').click()
@@ -418,9 +467,16 @@ try {
     const uploaded = $('.file-row').filter({ hasText: 'UI upload.txt' })
     await uploaded.locator('[data-action=open]').dblclick()
     assert.equal(await $('#editor').inputValue(), 'hello 你好')
+    await p4.editor()
     await $('#editor').fill('已修改\n<script>保留为原文</script>')
     await shot('11-editor')
     await $('#editor').press('Control+s')
+    await $('.diff-line.added').first().waitFor()
+    await shot('18-diff')
+    assert.equal(await $('.diff-line script').count(), 0)
+    await btn('继续编辑').click()
+    await $('#editor').press('Control+s')
+    await btn('确认写入').click()
     await $('#editor').waitFor({ state: 'hidden' })
     assert.equal(await read('remote/UI upload.txt'), '已修改\n<script>保留为原文</script>')
     await uploaded.locator('[data-action=edit]').click()
@@ -440,6 +496,7 @@ try {
     console.log('Passed remote editor save, discard, folder transfer and deduplicated targets')
     await $('#alerts .toast').first().waitFor({ state: 'detached' })
     await shot('07-files')
+    await p4.files(read)
     await $('#nav [data-action=sessionView]').click()
     await $('.pane.focused .terminal-frame').click({ position: { x: 60, y: 60 } })
     await page.keyboard.type('cd /silent')
@@ -453,7 +510,10 @@ try {
     await $('.file-row').first().waitFor()
     await $('#nav [data-action=monitor]').click()
     await $('.metric').first().waitFor()
+    assert.equal(await $('.monitor-row[data-peer]').count(), 1)
+    assert.equal(await $('.trend').count(), 4)
     await wait(1600)
+    await shot('19-monitor')
     assert.match(await $('.metric').first().innerText(), /\d+\.\d%/)
     await $('#nav [data-action=logs]').click()
     assert.match(await $('.log-text').innerText(), /tester@lab/)
@@ -522,6 +582,7 @@ try {
     return times
   })
   console.log('1000-session list, filter and reset (ms)', timings.join(', '))
+  await p4.groups()
   if (process.env.XTP_MAC_FIXTURES) {
     const openMac = async () => {
       await $('#library').click()
@@ -651,6 +712,7 @@ try {
     await drag(focusTab(1), $('.pane-body'), 0.95, 0.5)
     assert.equal(await $('.pane').count(), 2)
   }
+  await p4.spaces()
   await wait(650)
   await page.reload()
   await $('body.ready').waitFor()

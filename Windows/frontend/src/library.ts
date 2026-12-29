@@ -19,7 +19,10 @@ import {
   attempt,
 } from './ui.ts'
 
+import { allGroups, tree, findHosts, groupPath } from './inventory.ts'
 type Hooks = {
+  forwards: () => void
+  connectMany: (hosts: Host[]) => void
   data: () => Snapshot
   reload: () => Promise<void>
   connect: (host: Host) => void
@@ -80,12 +83,21 @@ export class Library {
   filter = 'all'
   folded = new Set<string>()
   choice = ''
+  private picked = new Set<string>()
+  private anchor = ''
   private visibleHosts = new Map<string, HTMLElement>()
   private highlighted = new Set<string>()
   constructor(private api: Hooks) {
-    $('#query').oninput = () => this.list()
+    $('#query').oninput = () => {
+      this.picked.clear()
+      this.anchor = ''
+      this.list()
+    }
+    $('#addGroup').onclick = () => void this.editGroup()
     for (const id of ['stars', 'recent', 'all']) {
       $('#' + id).onclick = () => {
+        this.picked.clear()
+        this.anchor = ''
         this.filter = this.filter === id ? 'all' : id
         this.list()
       }
@@ -142,7 +154,8 @@ export class Library {
     popup(el, [
       { label: '新建会话', icon: 'plus', run: () => this.edit() },
       { label: '公共凭据', icon: 'key', run: () => this.credentials() },
-      { label: '导入服务器 CSV', divider: true, icon: 'up', run: () => this.importHosts() },
+      { label: 'SSH 端口转发', icon: 'connect', run: this.api.forwards },
+      { label: '导入服务器 CSV / Excel', divider: true, icon: 'up', run: () => this.importHosts() },
       { label: '导入 Mac 会话 (.xtp)', icon: 'laptop', run: () => this.importMac() },
       {
         label: '导出服务器 CSV',
@@ -213,8 +226,8 @@ export class Library {
     if (
       !(await confirmBox(
         '导入服务器清单',
-        '请选择 UTF-8 CSV 文件，需要 host 和 user 两列。可选 name、port、protocol、group、tags。已有会话会保留，相同主机、端口、用户名及协议的记录会跳过。',
-        '选择 CSV',
+        '支持 UTF-8 CSV 和 Excel 工作簿（.xlsx 第一张表）。必填主机、用户名，可选名称、端口、协议、分组、标签、备注、机房、机柜、型号和编码。已有记录自动跳过。',
+        '选择文件',
       ))
     )
       return
@@ -230,10 +243,9 @@ export class Library {
       live = this.api.ids(),
       active = this.api.active()
     const q = $<HTMLInputElement>('#query').value.trim().toLowerCase()
+    const matches = findHosts(q)
     let filtered = hosts.filter(
-      (h) =>
-        (this.filter === 'all' || (this.filter === 'stars' ? h.starred : h.last)) &&
-        (!q || [h.name, h.host, h.user, h.group, h.tags].join(' ').toLowerCase().includes(q)),
+      (h) => (this.filter === 'all' || (this.filter === 'stars' ? h.starred : h.last)) && matches(h),
     )
     if (this.filter === 'recent') filtered = filtered.sort((a, b) => b.last - a.last)
     const root = $('#hosts')
@@ -246,41 +258,29 @@ export class Library {
     }
     this.visibleHosts.clear()
     this.highlighted = new Set([...live, active])
-    if (!filtered.length) {
+    const groups = this.filter === 'all' && !q ? this.api.data().groups || [] : []
+    const byID = new Map(filtered.map((h) => [h.id, h]))
+    for (const id of this.picked) if (!byID.has(id)) this.picked.delete(id)
+    this.selection()
+    if (!filtered.length && !groups.length) {
       root.innerHTML = `<div class="empty-list">${icon('closed')}<span>${hosts.length ? '没有匹配的会话' : '暂无保存的会话'}</span>${hosts.length ? '' : action('import', 'up', '导入会话', 'link')}</div>`
       const imp = $('[data-action=import]', root)
       if (imp) imp.onclick = () => void attempt(() => this.importHosts())
       return
     }
-    const entries = new Map<string, Host[]>()
-    for (const h of filtered) {
-      const group = this.filter === 'recent' ? '' : h.group
-      if (!entries.has(group)) entries.set(group, [])
-      entries.get(group)!.push(h)
-    }
-    const byID = new Map(filtered.map((h) => [h.id, h]))
     const scroll = root.scrollTop
-    root.innerHTML = Array.from(entries.entries())
-      .map(([group, list]) => {
-        const closed = !q && this.folded.has(group)
-        const header = group
-          ? `<button class="group-title" data-group="${esc(group)}">${icon(closed ? 'next' : 'chevron')}${icon(closed ? 'closed' : 'open')}<span>${esc(group)}</span><small>${list.length}</small></button>`
-          : ''
-        return (
-          header +
-          (closed
-            ? ''
-            : list
-                .map(
-                  (
-                    h,
-                  ) => `<div role="button" tabindex="0" class="host ${h.id === active ? 'chosen' : ''} ${group ? 'nested' : ''}" data-host="${h.id}" title="${esc(h.name + '  ·  ' + endpoint(h))}">
-        <i class="dot ${live.has(h.id) ? 'live' : ''}"></i><span>${esc(h.name)}</span>${h.starred ? icon('star') : ''}${tool('menu', 'more', '会话操作')}</div>`,
-                )
-                .join(''))
-        )
-      })
-      .join('')
+    root.innerHTML = tree(
+      filtered,
+      groups,
+      q ? new Set() : this.folded,
+      (
+        h,
+        depth,
+      ) => `<div role="button" tabindex="0" draggable="true" style="padding-left:${10 + Math.min(5, depth) * 14}px" class="host ${h.id === active ? 'chosen' : ''} ${this.picked.has(h.id) ? 'picked' : ''}" data-host="${h.id}" title="${esc([h.name, endpoint(h), h.note, h.room, h.rack, h.model, 'Ctrl / Shift 多选'].filter(Boolean).join(' · '))}">
+      <i class="dot ${live.has(h.id) ? 'live' : ''}"></i><span>${esc(h.name)}</span>${h.starred ? icon('star') : ''}${tool('menu', 'more', '会话操作')}</div>`,
+      this.filter === 'recent',
+    )
+    this.wireDrag(root)
     for (const row of $$('[data-host]', root)) this.visibleHosts.set(row.dataset.host!, row)
     root.scrollTop = scroll
     root.onclick = (e) => {
@@ -295,18 +295,228 @@ export class Library {
       const row = target.closest<HTMLElement>('[data-host]')
       const item = byID.get(row?.dataset.host || '')
       if (!item) return
+      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+        this.pick(item.id, e)
+        return
+      }
       if (target.closest('button')) this.hostMenu(item, target.closest('button')!)
-      else this.api.connect(item)
+      else {
+        this.picked.clear()
+        this.anchor = item.id
+        this.selection()
+        this.api.connect(item)
+      }
     }
     root.onkeydown = (e) => {
       if (e.key === 'Enter' && (e.target as HTMLElement).matches('[data-host]'))
         (e.target as HTMLElement).click()
     }
     root.oncontextmenu = (e) => {
+      const group = (e.target as Element).closest<HTMLElement>('[data-group]')?.dataset.group
+      if (group) {
+        e.preventDefault()
+        popup(e, [
+          {
+            label: '选择组内会话',
+            icon: 'check',
+            run: () => {
+              this.picked = new Set(
+                filtered
+                  .filter((h) => {
+                    const path = groupPath(h.group).join(' / ')
+                    return path === group || path.startsWith(group + ' / ')
+                  })
+                  .map((h) => h.id),
+              )
+              this.selection()
+            },
+          },
+          { label: '新建子分组', icon: 'addFolder', run: () => this.editGroup('', group + ' / ') },
+          { label: '重命名或移动', icon: 'edit', run: () => this.editGroup(group) },
+          {
+            label: '移除分组',
+            icon: 'trash',
+            danger: true,
+            run: async () => {
+              if (await confirmBox('移除分组？', '保留所有会话和子分组，并将它们上移一级。', '移除', true))
+                await this.moveGroup(group, groupPath(group).slice(0, -1).join(' / '))
+            },
+          },
+        ])
+        return
+      }
       const item = byID.get((e.target as HTMLElement).closest<HTMLElement>('[data-host]')?.dataset.host || '')
       if (item) {
         e.preventDefault()
         this.hostMenu(item, e)
+      }
+    }
+  }
+  private selection() {
+    const bar = $('#pickBar')
+    const n = this.picked.size
+    for (const [id, row] of this.visibleHosts) row.classList.toggle('picked', this.picked.has(id))
+    bar.hidden = !n
+    if (!n) return
+    bar.innerHTML = `<span>已选 ${n}</span><span class="stretch"></span>${tool('join', 'connect', '连接所选会话')}${tool('batch', 'edit', '批量编辑')}${tool('clear', 'x', '取消选择')}`
+    $('[data-action=clear]', bar).onclick = () => {
+      this.picked.clear()
+      this.anchor = ''
+      this.selection()
+    }
+    $('[data-action=join]', bar).onclick = () => {
+      const selected = this.api.data().hosts.filter((h) => this.picked.has(h.id))
+      if (!selected.length || selected.length > 128) return toast('一次最多连接 128 台')
+      this.api.connectMany(selected)
+      this.picked.clear()
+      this.selection()
+    }
+    $('[data-action=batch]', bar).onclick = () => void this.editHosts()
+  }
+  private pick(id: string, e: MouseEvent) {
+    const ids = [...this.visibleHosts.keys()]
+    const from = ids.indexOf(this.anchor),
+      to = ids.indexOf(id)
+    if (e.shiftKey && from >= 0) {
+      if (!e.ctrlKey && !e.metaKey) this.picked.clear()
+      for (const k of ids.slice(Math.min(from, to), Math.max(from, to) + 1)) this.picked.add(k)
+    } else {
+      if (this.picked.has(id)) this.picked.delete(id)
+      else this.picked.add(id)
+      this.anchor = id
+    }
+    this.selection()
+  }
+  private async editHosts() {
+    const targets = [...this.picked]
+    const { credentials, groups, hosts } = this.api.data()
+    const ok = await modal({
+      title: '批量编辑 · ' + targets.length + ' 台',
+      icon: 'server',
+      accept: '应用更改',
+      width: 500,
+      body:
+        note('只修改填写的字段。更换登录身份或端口后将清除对应的独立密码，已打开的连接不受影响。') +
+        `<div class="form-grid">
+       ${field('端口', textField('', 'port', '保持不变', 'type="number" min="1" max="65535"'))}
+       ${field('用户名', textField('', 'user', '保持不变'))}
+       ${field('认证', `<select name="credential"><option value="">保持不变</option><option value="independent">独立登录</option>${credentials.map((c) => `<option value="${esc(c.id)}">${esc(c.name + ' · ' + c.user)}</option>`).join('')}</select>`, true)}
+       ${field(
+         '分组',
+         textField('', 'group', '/ 移至根目录', 'list="batchGroups"') +
+           `<datalist id="batchGroups">${allGroups(hosts, groups)
+             .map((g) => `<option value="${esc(g)}"></option>`)
+             .join('')}</datalist>`,
+       )}
+       ${field('替换标签', textField('', 'tags', '保持不变'))}
+       <label class="checkbox"><input name="clearTags" type="checkbox">清空标签</label>
+      </div>`,
+      init: (f) => {
+        const cred = $<HTMLSelectElement>('[name=credential]', f)
+        cred.onchange = () => {
+          $<HTMLInputElement>('[name=user]', f).disabled = !!cred.value && cred.value !== 'independent'
+        }
+      },
+      save: async (f) => {
+        const fd = new FormData(f)
+        const changes: Record<string, string | number> = {}
+        for (const k of ['user', 'port', 'tags', 'group', 'credential']) {
+          const s = String(fd.get(k) || '').trim()
+          if (s) changes[k] = k === 'port' ? Number(s) : k === 'credential' && s === 'independent' ? '' : s
+        }
+        if (fd.has('clearTags')) changes.tags = ''
+        if (!Object.keys(changes).length) throw Error('请填写要修改的字段')
+        await call('batchHosts', { targets, changes })
+      },
+    })
+    if (ok) {
+      this.picked.clear()
+      await this.api.reload()
+      toast(`已修改 ${targets.length} 台`)
+    }
+  }
+  async editGroup(from = '', initial = from) {
+    await modal({
+      title: from ? '重命名或移动分组' : '新建分组',
+      icon: 'addFolder',
+      accept: '保存',
+      body: field(
+        '分组路径 · 用 / 分隔层级',
+        textField(initial, 'path', '例如 华东 / 上海 / 生产', 'required autofocus'),
+      ),
+      save: async (f) => {
+        const path = String(new FormData(f).get('path') || '')
+        if (!groupPath(path).length) throw Error('请输入分组名称')
+        await this.moveGroup(from, path)
+      },
+    })
+  }
+  private async moveGroup(name: string, text: string) {
+    await call('group', { name, text })
+    this.filter = 'all'
+    this.folded.clear()
+    $<HTMLInputElement>('#query').value = ''
+    await this.api.reload()
+  }
+  private wireDrag(root: HTMLElement) {
+    let drag: { from: string; targets: string[] } | undefined
+    const dest = (e: DragEvent) => (e.target as Element).closest<HTMLElement>('[data-group],#all')
+    const clear = () => {
+      $$('.drop-group').forEach((el) => el.classList.remove('drop-group'))
+    }
+    root.ondragstart = (e) => {
+      const el = (e.target as Element).closest<HTMLElement>('[data-host],[data-group]')
+      if (!el || !e.dataTransfer) return
+      const id = el.dataset.host
+      drag = {
+        from: el.dataset.group || '',
+        targets: id ? (this.picked.has(id) ? [...this.picked] : [id]) : [],
+      }
+      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('application/x-xtp-host', 'move')
+    }
+    root.ondragend = () => {
+      clear()
+      drag = undefined
+    }
+    for (const el of [root, $('#all')]) {
+      el.ondragover = (e) => {
+        if (!drag) return
+        const to = dest(e)
+        if (!to) {
+          clear()
+          return
+        }
+        e.preventDefault()
+        if (!to.classList.contains('drop-group')) {
+          clear()
+          to.classList.add('drop-group')
+        }
+      }
+      el.ondragleave = (e) => {
+        if (!el.contains(e.relatedTarget as Node)) clear()
+      }
+      el.ondrop = (e) => {
+        const to = dest(e)
+        clear()
+        if (!drag || !to) return
+        e.preventDefault()
+        const { from, targets } = drag
+        drag = undefined
+        const group = to.dataset.group || ''
+        void attempt(async () => {
+          if (from) {
+            if (group === from || group.startsWith(from + ' / ')) return
+            const path = [group, groupPath(from).at(-1)].filter(Boolean).join(' / ')
+            if (path !== from) await this.moveGroup(from, path)
+          } else if (targets.length) {
+            await call('batchHosts', { targets, changes: { group } })
+            this.picked.clear()
+            this.folded.delete(group)
+            await this.api.reload()
+            toast(`已移动 ${targets.length} 台至 ${group || '根目录'}`)
+          }
+        })
       }
     }
   }
@@ -360,7 +570,7 @@ export class Library {
   async edit(value?: Host, protocol: Host['protocol'] = 'ssh') {
     const { credentials, hosts } = this.api.data()
     const h = value || { ...blankHost(), protocol, credential: credentials.find((c) => c.default)?.id || '' }
-    const groups = Array.from(new Set(hosts.map((v) => v.group).filter(Boolean)))
+    const groups = allGroups(hosts, this.api.data().groups)
     let connect = false,
       saved: Host | undefined
     const ok = await modal({
@@ -387,8 +597,13 @@ export class Library {
         ${field('用户名', textField(h.user, 'user', '登录账号', 'required'))}
         ${field('认证方式', authMethod(h.key))}
         ${authFields(h)}
-        ${field('分组', textField(h.group, 'group', '输入或选择分组', 'list="groups"') + `<datalist id="groups">${groups.map((g) => `<option value="${esc(g)}"></option>`).join('')}</datalist>`)}
+        ${field('分组', textField(h.group, 'group', '用 / 分隔层级', 'list="groups"') + `<datalist id="groups">${groups.map((g) => `<option value="${esc(g)}"></option>`).join('')}</datalist>`)}
         ${field('标签', textField(h.tags, 'tags', '多个标签可用空格分隔'))}
+        <details class="wide assets" ${h.encoding === 'gbk' ? 'open' : ''}><summary>资产信息与终端编码</summary><div class="form-grid">
+          ${field('备注', textField(h.note || '', 'note', '可用于搜索'))}${field('设备型号', textField(h.model || '', 'model'))}
+          ${field('机房', textField(h.room || '', 'room'))}${field('机柜', textField(h.rack || '', 'rack'))}
+          ${field('SSH 终端编码', `<select name="encoding"><option value="">UTF-8</option><option value="gbk" ${selected(h.encoding === 'gbk')}>GBK</option></select>`, true)}
+        </div></details>
         <label class="checkbox"><input type="checkbox" name="starred" ${checked(h.starred)}>加入收藏</label>
         <label class="checkbox"><input type="checkbox" name="connect" ${checked(!h.id)}>保存后立即连接</label>
         </div>`,
@@ -444,6 +659,11 @@ export class Library {
           key: auth.key,
           tags: v('tags'),
           group: v('group'),
+          note: v('note'),
+          model: v('model'),
+          rack: v('rack'),
+          room: v('room'),
+          encoding: v('protocol') === 'ssh' ? v('encoding') : '',
           starred: data.has('starred'),
         }
         saved = await call<Host>('saveHost', { host, ...auth })

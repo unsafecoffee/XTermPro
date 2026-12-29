@@ -20,6 +20,7 @@ import { renderBackup } from './backup.ts'
 import { updatePanel, recoveryPanel } from './updates.ts'
 import { shellName } from './api.ts'
 
+import { bindPatterns, fonts } from './highlights.ts'
 const groups: [string, Glyph][] = [
   ['通用', 'sliders'],
   ['终端与输入', 'terminal'],
@@ -30,6 +31,7 @@ const groups: [string, Glyph][] = [
   ['备份与恢复', 'files'],
   ['关于', 'info'],
   ['日志与回放', 'log'],
+  ['监控与告警', 'activity'],
 ]
 export const shortcuts = [
   ['快速连接', 'Ctrl L'],
@@ -188,7 +190,19 @@ export class Preferences {
         pane.innerHTML =
           card(
             '终端显示',
-            setting('终端字号', range('size', 9, 40, s.size, ' px')) +
+            setting(
+              '等宽字体',
+              `<select name="font"><option value="">系统默认</option>${Object.entries(fonts)
+                .map(([id, n]) => `<option value="${id}" ${selected(s.font === id)}>${n}</option>`)
+                .join('')}</select>`,
+            ) +
+              setting('行高', range('lineHeight', 100, 180, s.lineHeight || 112, '%')) +
+              setting(
+                '光标形状',
+                `<select name="cursor"><option value="block">方块</option><option value="bar" ${selected(s.cursor === 'bar')}>竖线</option><option value="underline" ${selected(s.cursor === 'underline')}>下划线</option></select>`,
+              ) +
+              toggle('blink', '光标闪烁', !!s.blink) +
+              setting('终端字号', range('size', 9, 40, s.size, ' px')) +
               setting(
                 '保留滚动行数',
                 `<select name="history">${[1000, 3000, 5000, 10000, 20000, 50000].map((n) => `<option ${selected(n === s.history)}>${n}</option>`).join('')}</select>`,
@@ -201,6 +215,16 @@ export class Preferences {
               `<label class="field"><span>双击选词正则表达式</span>${textField(s.wordPattern, 'wordPattern', '留空时支持 /home/storage/log 和主机:端口')}</label>` +
               note('采用 Go 正则语法。双击会选中光标所在的完整匹配项。'),
           )
+        pane.insertAdjacentHTML(
+          'beforeend',
+          card(
+            '日志与关键词',
+            toggle('highlight', '终端高亮', !!s.highlight, '只处理可见行，不会改变复制内容或原始颜色代码。') +
+              `<div id="ruleControls"><div id="ruleList"></div><div class="ruleActions">${action('addRule', 'plus', '添加规则', 'secondary')}${action('defaultRules', 'reset', '恢复默认规则', 'link')}</div>
+          ${note('关键词区分大小写。正则支持 (?i) 忽略大小写。字体需要已安装，缺失时使用默认字体。')}</div>`,
+          ),
+        )
+        bindPatterns(pane, s)
         break
       case 2:
         this.wallpapers(pane)
@@ -374,6 +398,39 @@ export class Preferences {
               note('任一上限触发时，先删除最早的日志片段。缩小上限后超出的记录会自动清理，无法恢复。'),
           )
         break
+      case 9:
+        pane.innerHTML =
+          card(
+            'Linux 监控',
+            setting(
+              '采样间隔',
+              options(
+                'monitorEvery',
+                [5, 10, 15, 30, 60].map((n) => [n, n + ' 秒']),
+                s.monitorEvery || 5,
+              ),
+            ) +
+              toggle(
+                'monitorBackground',
+                '离开监控页后继续采样',
+                !!s.monitorBackground,
+                '只访问当前打开的 SSH 连接，关闭连接后停止。',
+              ) +
+              toggle(
+                'monitorNotify',
+                'Windows 桌面通知',
+                !!s.monitorNotify,
+                '指标首次越过阈值时提醒。通知可能显示服务器名称。',
+              ),
+          ) +
+          card(
+            '告警阈值',
+            setting('CPU 使用率', range('limitCPU', 1, 100, s.limitCPU || 90, '%')) +
+              setting('内存使用率', range('limitMem', 1, 100, s.limitMem || 90, '%')) +
+              setting('系统盘使用率', range('limitDisk', 1, 100, s.limitDisk || 85, '%')) +
+              note('低于阈值 5 个百分点后才会重新提醒。监控不自动连接服务器。'),
+          )
+        break
       case 7:
         pane.innerHTML =
           `<div class="card about"><img src="/icon.png" alt=""><div><h1>XTerm Pro</h1><p>${esc(this.api.version)}　·　Windows</p></div></div>` +
@@ -448,14 +505,27 @@ export class Preferences {
     pane.oninput = (ev) => {
       const input = ev.target as HTMLInputElement
       const key = input.name
-      if (key === 'commandname' || key === 'commandtext') {
+      if (key === 'monitorBackground' || key === 'monitorNotify') s[key] = input.checked
+      else if (key === 'monitorEvery') s.monitorEvery = Number(input.value)
+      else if (key === 'cursor') s.cursor = input.value as Settings['cursor']
+      else if (key === 'font') s.font = input.value
+      else if (key === 'blink') s.blink = input.checked
+      else if (key === 'commandname' || key === 'commandtext') {
         s.commands[Number(input.dataset.i)][key === 'commandname' ? 'name' : 'text'] = input.value
       } else if (key === 'shell' || key === 'wordPattern' || key === 'startup' || key === 'updateTrack')
         s[key] = input.value
       else if (key === 'retryCount' || key === 'retrySeconds' || key === 'logDays' || key === 'logMB')
         s[key] = Number(input.value)
       else if (key === 'reconnect' || key === 'logOutput' || key === 'checkDaily') s[key] = input.checked
-      else if (key === 'size' || key === 'history' || key === 'opacity') {
+      else if (
+        key === 'limitCPU' ||
+        key === 'limitMem' ||
+        key === 'limitDisk' ||
+        key === 'lineHeight' ||
+        key === 'size' ||
+        key === 'history' ||
+        key === 'opacity'
+      ) {
         s[key] = Number(input.value)
         const val = input.nextElementSibling
         if (val) val.textContent = input.value + (key === 'size' ? ' px' : '%')

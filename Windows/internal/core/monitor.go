@@ -8,14 +8,16 @@ import (
 	"time"
 )
 
-// Run only when the user opens monitoring. The shell text is fixed.
+// The user requests samples by opening monitoring or opting into background
+// sampling. No extra connections or external monitoring services are used.
 const linuxSnapshot = `# xtp-stats
 export LC_ALL=C
 awk '/^cpu /{t=0;for(i=2;i<=9;i++)t+=$i;printf "XT|CPU|%.0f|%.0f\n",t,$5+$6}' /proc/stat
 awk '/MemTotal:/{t=$2}/MemAvailable:/{a=$2}END{printf "XT|MEM|%.0f|%.0f\n",t,t-a}' /proc/meminfo
 df -Pk / | awk 'NR==2{print "XT|DISK|"$2"|"$3}'
 awk '{print "XT|LOAD|"$1" "$2" "$3}' /proc/loadavg
-awk '{print "XT|UP|"int($1)}' /proc/uptime`
+awk 'NR>2{gsub(":", " ");if($1!="lo"){rx+=$2;tx+=$10}}END{if(NR>2)printf "XT|NET|%.0f|%.0f\n",rx,tx}' /proc/net/dev
+awk '{print "XT|UP|"$1}' /proc/uptime`
 
 func (b *Broker) Stats(id string) (map[string][]float64, error) {
 	t, err := b.lookup(id)
@@ -41,7 +43,7 @@ func (b *Broker) Stats(id string) (map[string][]float64, error) {
 			continue
 		}
 		switch p[1] {
-		case "CPU", "MEM", "DISK", "UP", "LOAD":
+		case "CPU", "MEM", "DISK", "NET", "UP", "LOAD":
 		default:
 			continue
 		}

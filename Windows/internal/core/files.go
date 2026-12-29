@@ -8,7 +8,9 @@ import (
 	"net"
 	"os"
 	"path"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +20,7 @@ import (
 )
 
 type Entry struct {
+	Mode     string `json:"mode,omitempty"`
 	Name     string `json:"name"`
 	Dir      bool   `json:"dir"`
 	Link     bool   `json:"link"`
@@ -280,7 +283,7 @@ func (c fsClient) entries(dir string) ([]Entry, error) {
 			if !validComponent(f.Name()) {
 				continue
 			}
-			result = append(result, Entry{f.Name(), f.IsDir(), f.Mode()&os.ModeSymlink != 0, f.Size(), f.ModTime().UnixMilli()})
+			result = append(result, Entry{Mode: fmt.Sprintf("%03o", f.Mode().Perm()), Name: f.Name(), Dir: f.IsDir(), Link: !f.IsDir() && !f.Mode().IsRegular(), Size: f.Size(), Modified: f.ModTime().UnixMilli()})
 		}
 	} else {
 		list, err := c.f.List(dir)
@@ -291,7 +294,7 @@ func (c fsClient) entries(dir string) ([]Entry, error) {
 			if !validComponent(f.Name) {
 				continue
 			}
-			result = append(result, Entry{f.Name, f.Type == ftp.EntryTypeFolder, f.Type == ftp.EntryTypeLink, int64(f.Size), f.Time.UnixMilli()})
+			result = append(result, Entry{Name: f.Name, Dir: f.Type == ftp.EntryTypeFolder, Link: f.Type == ftp.EntryTypeLink, Size: int64(f.Size), Modified: f.Time.UnixMilli()})
 		}
 	}
 	sort.Slice(result, func(i, j int) bool {
@@ -444,6 +447,23 @@ func (b *Broker) ChangeFile(id, op, dir, name, target string) error {
 	defer cancel()
 	return f.with(ctx, func(c fsClient) error {
 		switch op {
+		case "chmod":
+			if c.s == nil {
+				return errors.New("权限修改需要 SFTP")
+			}
+			n, e := strconv.ParseUint(target, 8, 9)
+			if e != nil || len(target) != 3 {
+				return errors.New("请输入 3 位八进制权限，例如 640")
+			}
+			file := path.Join(dir, name)
+			st, e := c.s.Lstat(file)
+			if e != nil {
+				return e
+			}
+			if !st.IsDir() && !st.Mode().IsRegular() {
+				return errors.New("不能修改链接或特殊文件")
+			}
+			return c.s.Chmod(file, os.FileMode(n))
 		case "mkdir":
 			return c.mkdir(path.Join(dir, name))
 		case "rename":
@@ -454,4 +474,52 @@ func (b *Broker) ChangeFile(id, op, dir, name, target string) error {
 		}
 		return errors.New("不支持的文件操作")
 	})
+}
+
+// Directory favorites are bound to protocol, account and endpoint. Recent
+// paths are transient and live in the UI only.
+func (b *Broker) Bookmarks(id, dir, kind string) ([]string, error) {
+	t, _, e := b.fileTab(id)
+	if e != nil {
+		return nil, e
+	}
+	key := peerKey(t)
+	s := b.Store
+	if kind != "" {
+		dir, e = cleanRemote(dir)
+		if e != nil {
+			return nil, e
+		}
+		e = s.change(func(d *state) error {
+			if d.Bookmarks == nil {
+				d.Bookmarks = map[string][]string{}
+			}
+			names := slices.Clone(d.Bookmarks[key])
+			switch kind {
+			case "add":
+				if !slices.Contains(names, dir) {
+					if len(names) >= 60 {
+						return errors.New("每个账号在同一服务器上最多收藏 60 个目录")
+					}
+					names = append(names, dir)
+				}
+			case "remove":
+				names = slices.DeleteFunc(names, func(p string) bool { return p == dir })
+			default:
+				return errors.New("目录操作无效")
+			}
+			if len(names) == 0 {
+				delete(d.Bookmarks, key)
+			} else {
+				d.Bookmarks[key] = names
+			}
+			return nil
+		})
+		if e != nil {
+			return nil, e
+		}
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string{}, s.data.Bookmarks[key]...), nil
 }

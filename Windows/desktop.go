@@ -25,6 +25,8 @@ type dialogs interface {
 }
 
 type Desktop struct {
+	local            localPanel
+	notify           func(string) error
 	engine           *core.Broker
 	updates          *updater
 	startupWarning   string
@@ -39,6 +41,9 @@ type Desktop struct {
 }
 
 type request struct {
+	Forward       core.Forward      `json:"forward"`
+	Lines         []string          `json:"lines"`
+	Changes       core.HostChanges  `json:"changes"`
 	Targets       []string          `json:"targets"`
 	Conflict      string            `json:"conflict"`
 	Revision      string            `json:"revision"`
@@ -114,10 +119,12 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 		defer a.checking.Unlock()
 		msg, _ := a.checkEnvironment()
 		return msg, nil
+	case "highlights":
+		return s.Highlights(r.Lines)
 	case "word":
 		return core.Word(r.Name, r.Text, r.Cols)
 	case "init":
-		return map[string]any{"version": core.Version, "data": s.Snapshot(), "warning": a.startupWarning}, nil
+		return map[string]any{"version": core.Version, "data": s.Snapshot(), "warning": a.startupWarning, "pending": b.PendingTransfers()}, nil
 	case "snapshot":
 		return s.Snapshot(), nil
 	case "recordings":
@@ -126,12 +133,22 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 		return b.Logs.Replay(r.ID)
 	case "removeRecording":
 		return nil, b.Logs.Delete(r.ID)
+	case "spaces":
+		return s.Spaces(), nil
+	case "saveSpace":
+		return nil, s.SaveSpace(r.Name, r.Layout, r.Kind == "replace")
+	case "removeSpace":
+		return nil, s.RemoveSpace(r.Name)
 	case "loadLayout":
 		return s.LoadLayout()
 	case "saveLayout":
 		return nil, s.SaveLayout(r.Layout)
 	case "saveHost":
 		return s.SaveHost(r.Host, r.Password, r.Forget)
+	case "batchHosts":
+		return nil, s.EditHosts(r.Targets, r.Changes)
+	case "group":
+		return nil, s.Group(r.Name, r.Text)
 	case "saveCredential":
 		return nil, s.SaveCredential(r.Credential, r.Password, r.Forget)
 	case "preferences":
@@ -159,12 +176,42 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 		return nil, b.Input(r.ID, r.Text)
 	case "resize":
 		return nil, b.Resize(r.ID, r.Cols, r.Rows)
+	case "alert":
+		if a.notify == nil || !s.Options().MonitorNotify {
+			return nil, nil
+		}
+		if len(r.Text) > 800 || strings.ContainsAny(r.Text, "\x00\n\r") {
+			return nil, errors.New("无效监控通知")
+		}
+		return nil, a.notify(r.Text)
+	case "forwards":
+		return b.Forwards(), nil
+	case "saveForward":
+		return b.SaveForward(r.ID, r.Forward)
+	case "deleteForward":
+		return nil, b.DeleteForward(r.Name)
+	case "startForward":
+		return nil, b.StartForward(r.ID, r.Name)
+	case "stopForward":
+		return nil, b.StopForward(r.Name)
 	case "stats":
 		return b.Stats(r.ID)
 	case "cwd":
 		return b.WorkingDirectory(r.ID, r.Dir)
 	case "list":
 		return b.List(r.ID, r.Dir)
+	case "bookmarks":
+		return b.Bookmarks(r.ID, r.Dir, r.Kind)
+	case "localPanel":
+		return a.localPanel(r)
+	case "localUpload":
+		local, e := a.local.selected(r.Revision, r.Name, true)
+		if e != nil {
+			return nil, e
+		}
+		r.Paths = []string{local}
+		r.Targets = nil
+		return a.upload(r)
 	case "fileOp":
 		return nil, b.ChangeFile(r.ID, r.Kind, r.Dir, r.Name, r.Text)
 	case "cancel":
@@ -185,7 +232,13 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 		}
 		var target string
 		folder := r.Kind == "folder"
-		if folder {
+		if r.Revision != "" {
+			var e error
+			target, e = a.local.selected(r.Revision, r.Name, false)
+			if e != nil {
+				return nil, e
+			}
+		} else if folder {
 			d, err := a.ui.pick("destination")
 			if err != nil || len(d) == 0 || d[0] == "" {
 				return nil, err
@@ -248,6 +301,9 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 		data, err := readLimited(names[0], 4<<20)
 		if err != nil {
 			return nil, err
+		}
+		if strings.EqualFold(filepath.Ext(names[0]), ".xlsx") {
+			return s.ImportExcel(data)
 		}
 		return s.ImportCSV(data)
 	case "export", "saveText":

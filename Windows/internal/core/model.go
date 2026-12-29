@@ -15,7 +15,7 @@ import (
 	"unicode"
 )
 
-const Version = "2.0.0-preview.3"
+const Version = "2.0.0-preview.4"
 
 func newID() string {
 	var b [16]byte
@@ -29,27 +29,39 @@ type Command struct {
 }
 
 type Settings struct {
-	Theme        string    `json:"theme"`
-	Shell        string    `json:"shell"`
-	Size         int       `json:"size"`
-	History      int       `json:"history"`
-	AutoCopy     bool      `json:"autoCopy"`
-	RightPaste   bool      `json:"rightPaste"`
-	ConfirmClose bool      `json:"confirmClose"`
-	Remember     bool      `json:"remember"`
-	Wallpaper    string    `json:"wallpaper"`
-	Opacity      int       `json:"opacity"`
-	WordPattern  string    `json:"wordPattern"`
-	Commands     []Command `json:"commands"`
-	Startup      string    `json:"startup"`
-	Reconnect    bool      `json:"reconnect"`
-	RetryCount   int       `json:"retryCount"`
-	RetrySeconds int       `json:"retrySeconds"`
-	LogOutput    bool      `json:"logOutput"`
-	LogDays      int       `json:"logDays"`
-	LogMB        int       `json:"logMB"`
-	CheckDaily   bool      `json:"checkDaily"`
-	UpdateTrack  string    `json:"updateTrack"`
+	MonitorEvery      int             `json:"monitorEvery,omitempty"`
+	MonitorBackground bool            `json:"monitorBackground,omitempty"`
+	MonitorNotify     bool            `json:"monitorNotify,omitempty"`
+	LimitCPU          int             `json:"limitCPU,omitempty"`
+	LimitMem          int             `json:"limitMem,omitempty"`
+	LimitDisk         int             `json:"limitDisk,omitempty"`
+	Font              string          `json:"font,omitempty"`
+	LineHeight        int             `json:"lineHeight,omitempty"`
+	Cursor            string          `json:"cursor,omitempty"`
+	Blink             bool            `json:"blink,omitempty"`
+	Highlight         bool            `json:"highlight,omitempty"`
+	Rules             []HighlightRule `json:"rules,omitempty"`
+	Theme             string          `json:"theme"`
+	Shell             string          `json:"shell"`
+	Size              int             `json:"size"`
+	History           int             `json:"history"`
+	AutoCopy          bool            `json:"autoCopy"`
+	RightPaste        bool            `json:"rightPaste"`
+	ConfirmClose      bool            `json:"confirmClose"`
+	Remember          bool            `json:"remember"`
+	Wallpaper         string          `json:"wallpaper"`
+	Opacity           int             `json:"opacity"`
+	WordPattern       string          `json:"wordPattern"`
+	Commands          []Command       `json:"commands"`
+	Startup           string          `json:"startup"`
+	Reconnect         bool            `json:"reconnect"`
+	RetryCount        int             `json:"retryCount"`
+	RetrySeconds      int             `json:"retrySeconds"`
+	LogOutput         bool            `json:"logOutput"`
+	LogDays           int             `json:"logDays"`
+	LogMB             int             `json:"logMB"`
+	CheckDaily        bool            `json:"checkDaily"`
+	UpdateTrack       string          `json:"updateTrack"`
 }
 
 func defaults() Settings {
@@ -58,6 +70,22 @@ func defaults() Settings {
 }
 
 func (s Settings) validate() error {
+	switch s.MonitorEvery {
+	case 0, 5, 10, 15, 30, 60:
+	default:
+		return errors.New("请选择有效的监控间隔")
+	}
+	for _, n := range []int{s.LimitCPU, s.LimitMem, s.LimitDisk} {
+		if n < 0 || n > 100 {
+			return errors.New("监控阈值应为 1 到 100 的百分比")
+		}
+	}
+	if (s.Font != "" && s.Font != "cascadia" && s.Font != "consolas" && s.Font != "jetbrains" && s.Font != "courier" && s.Font != "sarasa") || (s.LineHeight != 0 && (s.LineHeight < 100 || s.LineHeight > 180)) || (s.Cursor != "" && s.Cursor != "block" && s.Cursor != "bar" && s.Cursor != "underline") {
+		return errors.New("请检查终端字体、行高和光标设置")
+	}
+	if _, err := newMatcher(s.Rules); err != nil {
+		return err
+	}
 	// Zero values preserve Preview 2 preferences and portable archives.
 	if (s.Startup != "" && s.Startup != "home" && s.Startup != "layout" && s.Startup != "connect") ||
 		(s.UpdateTrack != "" && s.UpdateTrack != "stable" && s.UpdateTrack != "preview") ||
@@ -77,6 +105,11 @@ func (s Settings) validate() error {
 }
 
 type Host struct {
+	Note       string `json:"note,omitempty"`
+	Room       string `json:"room,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Rack       string `json:"rack,omitempty"`
+	Encoding   string `json:"encoding,omitempty"`
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Host       string `json:"host"`
@@ -127,6 +160,9 @@ func (h *Host) normalize() error {
 		h.Name = h.Host
 	}
 	h.Group = strings.TrimSpace(h.Group)
+	if !validText(h.Note) || !validText(h.Room) || !validText(h.Model) || !validText(h.Rack) || (h.Encoding != "" && h.Encoding != "gbk" && h.Encoding != "utf8") {
+		return errors.New("请检查资产信息和终端编码")
+	}
 	h.Tags = strings.TrimSpace(h.Tags)
 	if h.Protocol == "" {
 		h.Protocol = "ssh"

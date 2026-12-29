@@ -1,0 +1,4 @@
+﻿名称,主机,端口,用户名,协议,分组,标签,机房,机柜,型号,备注,编码
+应用服务器 01,app01.example.invalid,22,ops,ssh,演示 / 华东,应用 测试,华东一号,A01,虚拟机,替换示例地址及账号,UTF-8
+历史系统 02,legacy02.example.invalid,2222,ops,ssh,演示 / 华东,旧系统,华东一号,A02,虚拟机,仅适用于 GBK 终端,GBK
+文件服务器 03,files03.example.invalid,22,ops,sftp,演示 / 华南,文件,华南二号,B03,虚拟机,文件管理示例,UTF-8

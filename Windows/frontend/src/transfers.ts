@@ -13,6 +13,7 @@ import {
   toast,
   checked,
 } from './ui.ts'
+import { editorHtml, bindEditor, previewChanges } from './editor.ts'
 import type { Tab } from './terminal.ts'
 
 export const conflictMenu = (value: string) => `<select aria-label="同名文件" name="conflict">
@@ -91,23 +92,12 @@ export async function editRemote(t: Tab, name: string) {
     accept: readOnly ? '关闭' : '保存到远端',
     cancel: '取消',
     body: `<div class="editor-path" title="${esc(t.description)}">${esc(t.description)} · ${esc(req.dir.replace(/\/$/, '') + '/' + name)}</div>
-  <textarea id="editor" aria-label="远程文本" wrap="off" autocapitalize="off" autocomplete="off" spellcheck="false" ${readOnly ? 'readonly' : ''}></textarea>
-  <div class="editor-info"><span>UTF-8${doc.bom ? ' BOM' : ''} · ${readOnly ? '混合换行，已只读打开' : doc.ending}</span><span>${readOnly ? '请下载后编辑' : 'Ctrl + S 保存并关闭 · 远端有改动时停止覆盖'}</span></div>`,
+  ${editorHtml(readOnly)}
+  <div class="editor-info"><span>UTF-8${doc.bom ? ' BOM' : ''} · ${readOnly ? '混合换行，已只读打开' : doc.ending}</span><span>${readOnly ? '请下载后编辑' : 'Ctrl + S 对比并保存 · 远端有改动时停止覆盖'}</span></div>`,
     init: (f) => {
-      field = $<HTMLTextAreaElement>('#editor', f)
-      field.value = doc.text
-      field.setSelectionRange(0, 0)
-      field.onkeydown = (e) => {
-        if (e.ctrlKey && e.key.toLowerCase() === 's') {
-          e.preventDefault()
-          f.requestSubmit()
-        }
-        if (!readOnly && e.key === 'Tab' && !e.shiftKey) {
-          e.preventDefault()
-          field.setRangeText('\t', field.selectionStart, field.selectionEnd, 'end')
-        }
-      }
-      field.focus()
+      const binding = bindEditor(f, doc.text, readOnly)
+      field = binding.field
+      f.closest('dialog')!.addEventListener('close', binding.dispose, { once: true })
     },
     canDismiss: async () =>
       readOnly ||
@@ -115,9 +105,14 @@ export async function editRemote(t: Tab, name: string) {
       (await confirmBox('放弃未保存的修改？', '关闭后将丢失此次编辑，远端原件不会改变。', '放弃修改', true)),
     save: async () => {
       if (readOnly || field.value === doc.text) return
+      const next = field.value
+      if (!(await previewChanges(name, doc.text, next))) {
+        field.focus()
+        return false as const
+      }
       field.readOnly = true
       try {
-        await call('saveRemoteText', { ...req, revision: doc.revision, text: field.value })
+        await call('saveRemoteText', { ...req, revision: doc.revision, text: next })
       } finally {
         field.readOnly = false
       }

@@ -309,8 +309,12 @@ func (t *endpoint) connect(c Connect) error {
 	t.mu.Lock()
 	t.host = h
 	t.mu.Unlock()
-	shell.Stdout = sink
-	shell.Stderr = sink
+	// Keep separate decoders so a partial multibyte sequence can never
+	// consume a byte from the other SSH stream.
+	stdout, flushOut := decodeStream(sink, h.Encoding)
+	stderr, flushErr := decodeStream(sink, h.Encoding)
+	shell.Stdout = stdout
+	shell.Stderr = stderr
 	if start != "" {
 		err = shell.Start(start)
 	} else {
@@ -321,6 +325,8 @@ func (t *endpoint) connect(c Connect) error {
 	}
 	t.online(writer, func(x, y int) error { return shell.WindowChange(y, x) }, h, r, files)
 	err = shell.Wait()
+	flushOut()
+	flushErr()
 	var missing *ssh.ExitMissingError
 	var netErr *net.OpError
 	if errors.As(err, &missing) || errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {

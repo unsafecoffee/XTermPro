@@ -199,6 +199,9 @@ func (j *job) send(c fsClient, n copyNode, old *Entry) error {
 	if p.temp == "" {
 		p.temp = staged(n.remote)
 	}
+	if n.size >= 8<<20 && j.keepPartial() {
+		_ = j.checkpoint()
+	}
 	for {
 		j.Done = p.done + off
 		j.Phase = "上传中"
@@ -285,6 +288,7 @@ func (p *copyPlan) openPart(n copyNode) (*os.File, int64, error) {
 		return nil, 0, e
 	}
 	p.temp = f.Name()
+	p.tempID = fileIdentity(f)
 	p.tempInfo, e = f.Stat()
 	if e != nil {
 		f.Close()
@@ -299,6 +303,9 @@ func (j *job) receive(c fsClient, n copyNode, old *Entry) error {
 		return e
 	}
 	defer f.Close()
+	if n.size >= 8<<20 && j.keepPartial() {
+		_ = j.checkpoint()
+	}
 	if off > n.size {
 		off = 0
 	}
