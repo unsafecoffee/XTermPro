@@ -1,0 +1,360 @@
+import { Terminal, type ITheme } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import { SearchAddon } from '@xterm/addon-search'
+import { call, type Connect, type Host, type Settings, endpoint, fileOnly, shellName, uid } from './api.ts'
+import { confirmBox, toast, $, icon, tool, attempt } from './ui.ts'
+import { isLight } from './walls.ts'
+
+export const termTheme = (light: boolean): ITheme => ({
+  background: '#00000000',
+  foreground: light ? '#152f49' : '#e2edf8',
+  cursor: light ? '#0075ad' : '#87daff',
+  cursorAccent: light ? '#fff' : '#0d1826',
+  selectionBackground: light ? '#89c9fd99' : '#459ed177',
+  black: light ? '#212e40' : '#303c4f',
+  red: light ? '#bf2541' : '#ff767f',
+  green: light ? '#14854f' : '#76dbb1',
+  yellow: light ? '#a15b0e' : '#efc674',
+  blue: light ? '#3456bb' : '#7cafff',
+  magenta: light ? '#8a42ae' : '#d0a0fb',
+  cyan: light ? '#007b8b' : '#71dbe8',
+  white: light ? '#445267' : '#ccd8e5',
+  brightBlack: '#6b809c',
+  brightBlue: light ? '#195ed1' : '#93c4ff',
+  brightRed: light ? '#c53f50' : '#ff9393',
+  brightGreen: light ? '#138756' : '#94f4ce',
+  brightYellow: light ? '#94601d' : '#ffe3a1',
+  brightMagenta: light ? '#aa459e' : '#e3c4ff',
+  brightCyan: light ? '#087482' : '#92eff4',
+  brightWhite: light ? '#25314a' : '#fff',
+})
+type Hooks = {
+  settings: () => Settings
+  activate: () => void
+  status: () => void
+  files: () => void
+  zoom: (n: number) => void
+  key: (ev: KeyboardEvent) => boolean
+}
+const font = 'Cascadia Mono, Consolas, "SFMono-Regular", Menlo, "Microsoft YaHei UI", monospace'
+
+export class Tab {
+  id = uid()
+  state: 'connecting' | 'ready' | 'ended' = 'connecting'
+  cwd = ''
+  fileDir = ''
+  failure = ''
+  unread = false
+  view = document.createElement('div')
+  frame = document.createElement('div')
+  term?: Terminal
+  fit?: FitAddon
+  find?: SearchAddon
+  private searchBox?: HTMLElement
+  private observer?: ResizeObserver
+  private nextFit = 0
+  private selectTimer = 0
+  private sending = Promise.resolve()
+  private closed = false
+  private lastSize = ''
+  private pending = 0
+  private drain?: Promise<void>
+  private drained?: () => void
+  constructor(
+    public req: Connect,
+    public host: Host,
+    private hooks: Hooks,
+  ) {
+    this.view.className = 'tab-view'
+    this.view.dataset.id = this.id
+    this.frame.className = 'terminal-frame'
+    this.view.append(this.frame)
+    this.view.addEventListener('pointerdown', () => hooks.activate(), true)
+    if (fileOnly(host.protocol)) {
+      this.frame.classList.add('file-placeholder')
+      this.frame.innerHTML = `${icon('folder')}<h2></h2><button class="primary">${icon('open')}打开文件传输</button>`
+      $('h2', this.frame).textContent = host.name
+      $('button', this.frame).onclick = () => hooks.files()
+    }
+  }
+  get isShell() {
+    return !fileOnly(this.host.protocol)
+  }
+  get title() {
+    return this.req.local ? shellName(this.req.shell) : this.host.name || this.host.host
+  }
+  get description() {
+    return this.req.local ? this.title : endpoint(this.host)
+  }
+  get size() {
+    return this.term ? `${this.term.cols} × ${this.term.rows}` : ''
+  }
+  mount(parent: HTMLElement) {
+    if (this.view.parentNode !== parent) parent.append(this.view)
+    if (!this.term && this.isShell) this.createTerminal()
+    this.resize()
+  }
+  private createTerminal() {
+    const s = this.hooks.settings()
+    const term = (this.term = new Terminal({
+      allowTransparency: true,
+      fontFamily: font,
+      fontSize: s.size,
+      lineHeight: 1.12,
+      scrollback: s.history,
+      cursorBlink: false,
+      theme: termTheme(isLight(s)),
+      cursorStyle: 'block',
+      cursorInactiveStyle: 'outline',
+      rightClickSelectsWord: false,
+      wordSeparator: ' ()[]{}\'"\x60<>|,;，；（）【】\t',
+      macOptionIsMeta: false,
+      linkHandler: { activate: () => {} },
+      allowProposedApi: false,
+      logLevel: 'off',
+      minimumContrastRatio: 1,
+    }))
+    this.fit = new FitAddon()
+    this.find = new SearchAddon()
+    term.loadAddon(this.fit)
+    term.loadAddon(this.find)
+    term.open(this.frame)
+    term.parser.registerOscHandler(7, (data) => {
+      try {
+        const u = new URL(data)
+        if (u.protocol === 'file:') {
+          const d = decodeURIComponent(u.pathname)
+          if (d.startsWith('/') && d.length <= 4096 && !/[\x00-\x1f\x7f]/.test(d)) {
+            this.cwd = d
+            this.hooks.status()
+          }
+        }
+      } catch {}
+      return true
+    })
+    // No terminal control sequence may access the operating system clipboard.
+    term.parser.registerOscHandler(52, () => true)
+    term.parser.registerOscHandler(6315, () => true)
+    term.onData((value) => {
+      if (this.state === 'ready') void attempt(() => this.write(value))
+    })
+    term.onResize(() => this.sendSize())
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type === 'keydown' && this.hooks.key(e)) {
+        e.preventDefault()
+        e.stopPropagation()
+        return false
+      }
+      return true
+    })
+    term.attachCustomWheelEventHandler((e) => {
+      if (!e.ctrlKey) return true
+      e.preventDefault()
+      this.hooks.zoom(e.deltaY < 0 ? 1 : -1)
+      return false
+    })
+    term.onSelectionChange(() => {
+      if (!this.hooks.settings().autoCopy) return
+      clearTimeout(this.selectTimer)
+      this.selectTimer = window.setTimeout(() => {
+        if (term.hasSelection()) void attempt(() => this.copy())
+      }, 80)
+    })
+    this.frame.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      if (this.hooks.settings().rightPaste) void attempt(() => this.paste())
+    })
+    this.frame.addEventListener(
+      'paste',
+      (e) => {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        void attempt(() => this.paste(e.clipboardData?.getData('text/plain')))
+      },
+      true,
+    )
+    this.frame.addEventListener(
+      'mousedown',
+      (e) => {
+        const pattern = this.hooks.settings().wordPattern
+        if (e.button === 0 && e.detail === 2 && pattern) void attempt(() => this.selectMatch(pattern, e))
+      },
+      true,
+    )
+    this.observer = new ResizeObserver(() => this.resize())
+    this.observer.observe(this.frame)
+  }
+  private async selectMatch(pattern: string, e: MouseEvent) {
+    const term = this.term!
+    const rect = $('.xterm-screen', this.frame).getBoundingClientRect()
+    const x = Math.floor(((e.clientX - rect.left) * term.cols) / rect.width)
+    const y = Math.floor(((e.clientY - rect.top) * term.rows) / rect.height) + term.buffer.active.viewportY
+    const line = term.buffer.active.getLine(y)
+    if (!line || x < 0 || x >= term.cols) return
+    const map: number[] = []
+    let text = '',
+      cursor = 0
+    for (let i = 0; i < line.length; i++) {
+      const cell = line.getCell(i)!
+      if (!cell.getWidth()) continue
+      if (i <= x) cursor = map.length
+      const ch = cell.getChars() || ' '
+      for (const _ of ch) map.push(i)
+      text += ch
+    }
+    map.push(line.length)
+    const pos = await call<number[] | null>('word', { name: pattern, text, cols: cursor })
+    if (pos && !this.closed && term.buffer.active.getLine(y)?.translateToString() === text)
+      term.select(map[pos[0]], y, map[pos[1]] - map[pos[0]])
+  }
+  update(s: Settings, zoom: number) {
+    if (this.term) {
+      this.term.options.theme = termTheme(isLight(s))
+      this.term.options.scrollback = s.history
+      this.setFont(zoom)
+    }
+  }
+  setFont(size: number) {
+    if (this.term && this.term.options.fontSize !== size) {
+      this.term.options.fontSize = size
+      this.resize()
+    }
+  }
+  resize() {
+    cancelAnimationFrame(this.nextFit)
+    this.nextFit = requestAnimationFrame(() => {
+      if (!this.view.hidden && this.frame.clientWidth > 45 && this.frame.clientHeight > 30 && !this.closed)
+        this.fit?.fit()
+    })
+  }
+  private sendSize() {
+    if (!this.term || this.state !== 'ready' || this.lastSize === this.size) return
+    this.lastSize = this.size
+    this.hooks.status()
+    void call('resize', { id: this.id, cols: this.term.cols, rows: this.term.rows }).catch(() => {})
+  }
+  focus() {
+    if (!this.view.hidden && !this.closed) this.term?.focus()
+  }
+  async start() {
+    if (this.term && this.frame.clientWidth > 45) this.fit?.fit()
+    await call('start', {
+      session: { ...this.req, id: this.id, cols: this.term?.cols || 100, rows: this.term?.rows || 28 },
+    })
+  }
+  ready(h: Host) {
+    this.host = h
+    this.state = 'ready'
+    this.sendSize()
+  }
+  output(data: string) {
+    if (this.closed || !this.term) return
+    const str = atob(data)
+    const bytes = new Uint8Array(str.length)
+    for (let i = 0; i < str.length; i++) bytes[i] = str.charCodeAt(i)
+    this.pending += bytes.length
+    this.term.write(bytes, () => {
+      this.pending -= bytes.length
+      if (this.pending < 128 * 1024) {
+        this.drained?.()
+        this.drained = undefined
+        this.drain = undefined
+      }
+    })
+    if (this.pending > 512 * 1024 && !this.drain)
+      this.drain = new Promise((resolve) => {
+        this.drained = resolve
+      })
+    return this.drain
+  }
+  write(text: string) {
+    const next = this.sending.then(() => {
+      if (this.state !== 'ready' || !this.isShell || this.closed) throw Error('终端尚未就绪')
+      return call('input', { id: this.id, text })
+    })
+    this.sending = next.catch(() => {})
+    return next
+  }
+  async copy() {
+    const value = this.term?.getSelection()
+    if (value) await window.runtime.ClipboardSetText(value)
+  }
+  async paste(text?: string) {
+    if (this.state !== 'ready' || !this.term) return
+    const value = text ?? (await window.runtime.ClipboardGetText())
+    if (!value) return
+    if (
+      /[\x00-\x1f\x7f]/.test(value) &&
+      !(await confirmBox(
+        '将内容粘贴到 ' + this.title + '？',
+        '剪贴板包含换行或控制字符，可能立即执行命令。\n\n' + value.slice(0, 360),
+        '粘贴',
+        true,
+      ))
+    )
+      return
+    this.term.paste(value)
+  }
+  search() {
+    if (!this.find) return
+    if (!this.searchBox) {
+      const box = (this.searchBox = document.createElement('div'))
+      box.className = 'findbar'
+      box.innerHTML = `${icon('search')}<input placeholder="查找终端内容" aria-label="查找终端内容">${tool('prev', 'back', '上一个')}${tool('next', 'chevron', '下一个')}${tool('hide', 'x', '关闭查找')}`
+      this.view.append(box)
+      const input = $<HTMLInputElement>('input', box)
+      const run = (prev = false) => {
+        const ok = prev ? this.find!.findPrevious(input.value) : this.find!.findNext(input.value)
+        input.classList.toggle('miss', !ok && !!input.value)
+      }
+      $('[data-action=prev]', box).onclick = () => run(true)
+      $('[data-action=next]', box).onclick = () => run()
+      const hide = () => {
+        box.hidden = true
+        this.find?.clearDecorations()
+        this.focus()
+      }
+      $('[data-action=hide]', box).onclick = hide
+      input.onkeydown = (e) => {
+        if (e.key === 'Escape') hide()
+        if (e.key === 'Enter') run(e.shiftKey)
+        e.stopPropagation()
+      }
+      input.oninput = () => run()
+    }
+    this.searchBox.hidden = false
+    $<HTMLInputElement>('input', this.searchBox).select()
+  }
+  end(reason: string, retry: () => void) {
+    if (this.closed) return
+    this.state = 'ended'
+    this.failure = reason
+    const banner = document.createElement('div')
+    banner.className = 'ended'
+    banner.innerHTML = `${icon(reason ? 'alert' : 'info')}<span></span><button>${icon('refresh')}重新连接</button>`
+    $('span', banner).textContent = reason || '会话已结束'
+    $('button', banner).onclick = retry
+    this.view.append(banner)
+  }
+  snapshot() {
+    if (!this.term) return ''
+    const buf = this.term.buffer.active,
+      rows: string[] = []
+    for (let i = 0; i < buf.length; i++) {
+      const line = buf.getLine(i)!
+      if (line.isWrapped && rows.length) rows[rows.length - 1] += line.translateToString(true)
+      else rows.push(line.translateToString(true))
+    }
+    return rows.join('\n').trimEnd()
+  }
+  dispose() {
+    this.closed = true
+    this.drained?.()
+    this.observer?.disconnect()
+    cancelAnimationFrame(this.nextFit)
+    clearTimeout(this.selectTimer)
+    this.term?.dispose()
+    this.view.remove()
+    if (this.state !== 'ended') void call('close', { id: this.id }).catch((e) => toast(e, true))
+  }
+}

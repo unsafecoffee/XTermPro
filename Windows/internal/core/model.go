@@ -1,0 +1,227 @@
+// Package core owns the connection and persistence layer. It has no dependency
+// on a browser, a particular desktop shell or an interactive Windows session.
+package core
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+const Version = "2.0.0-preview.1"
+
+func newID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+type Command struct {
+	Name string `json:"name"`
+	Text string `json:"text"`
+}
+
+type Settings struct {
+	Theme        string    `json:"theme"`
+	Shell        string    `json:"shell"`
+	Size         int       `json:"size"`
+	History      int       `json:"history"`
+	AutoCopy     bool      `json:"autoCopy"`
+	RightPaste   bool      `json:"rightPaste"`
+	ConfirmClose bool      `json:"confirmClose"`
+	Remember     bool      `json:"remember"`
+	Wallpaper    string    `json:"wallpaper"`
+	Opacity      int       `json:"opacity"`
+	WordPattern  string    `json:"wordPattern"`
+	Commands     []Command `json:"commands"`
+}
+
+func defaults() Settings {
+	return Settings{Theme: "dark", Shell: "powershell", Size: 15, History: 5000, AutoCopy: true, RightPaste: true, ConfirmClose: true, Remember: true, Opacity: 18,
+		Commands: []Command{{"磁盘容量", "df -h"}, {"内存占用", "free -h"}, {"系统负载", "uptime"}, {"最近日志", "journalctl -n 50 --no-pager"}}}
+}
+
+func (s Settings) validate() error {
+	if (s.Theme != "dark" && s.Theme != "light") || (s.Shell != "powershell" && s.Shell != "cmd" && s.Shell != "pwsh") || s.Size < 9 || s.Size > 40 || s.History < 500 || s.History > 50000 || s.Opacity < 0 || s.Opacity > 100 || len(s.WordPattern) > 256 || len(s.Commands) > 50 || len(s.Wallpaper) > 32 || strings.Trim(s.Wallpaper, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		return errors.New("设置值超出可用范围")
+	}
+	for _, cmd := range s.Commands {
+		if strings.TrimSpace(cmd.Name) == "" || len(cmd.Name) > 90 || strings.TrimSpace(cmd.Text) == "" || len(cmd.Text) > 16384 {
+			return errors.New("请填写有效的快捷命令和名称")
+		}
+	}
+	return nil
+}
+
+type Host struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Protocol   string `json:"protocol"`
+	User       string `json:"user"`
+	Group      string `json:"group"`
+	Tags       string `json:"tags"`
+	Key        string `json:"key"`
+	Credential string `json:"credential"`
+	Starred    bool   `json:"starred"`
+	Last       int64  `json:"last"`
+	Saved      bool   `json:"saved"`
+}
+
+type Credential struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	User    string `json:"user"`
+	Key     string `json:"key"`
+	Default bool   `json:"default"`
+	Ranges  string `json:"ranges"`
+	Saved   bool   `json:"saved"`
+}
+
+func validText(v string) bool {
+	return len(v) <= 512 && strings.IndexFunc(v, unicode.IsControl) < 0
+}
+func validUser(s string) bool {
+	return validText(s) && !strings.ContainsAny(s, " \t") && len(s) <= 128
+}
+func (h Host) Address() string {
+	return net.JoinHostPort(strings.ToLower(h.Host), strconv.Itoa(h.Port))
+}
+func (h *Host) normalize() error {
+	h.Host = strings.TrimSpace(h.Host)
+	if strings.HasPrefix(h.Host, "[") && strings.HasSuffix(h.Host, "]") {
+		h.Host = h.Host[1 : len(h.Host)-1]
+	}
+	if ip, err := netip.ParseAddr(h.Host); err == nil {
+		h.Host = ip.String()
+	} else if strings.Contains(h.Host, ":") {
+		return errors.New("请检查主机地址，端口应单独填写")
+	}
+	h.User = strings.TrimSpace(h.User)
+	h.Name = strings.TrimSpace(h.Name)
+	if h.Name == "" {
+		h.Name = h.Host
+	}
+	h.Group = strings.TrimSpace(h.Group)
+	h.Tags = strings.TrimSpace(h.Tags)
+	if h.Protocol == "" {
+		h.Protocol = "ssh"
+	}
+	switch h.Protocol {
+	case "ssh", "sftp":
+		if h.Port == 0 {
+			h.Port = 22
+		}
+	case "ftp", "ftps":
+		if h.Port == 0 {
+			h.Port = 21
+		}
+		if h.Credential != "" || h.Key != "" {
+			return errors.New("FTP 请使用独立的账号和密码")
+		}
+	default:
+		return errors.New("不支持该协议")
+	}
+	if h.Port < 1 || h.Port > 65535 || h.Host == "" || strings.ContainsAny(h.Host, " /\\@?#[]\"") || !validText(h.Host) || !validUser(h.User) || !validText(h.Name) || !validText(h.Tags) || !validText(h.Group) || !validText(h.Key) || len(h.Host) > 255 {
+		return errors.New("请检查服务器、端口和账号")
+	}
+	return nil
+}
+
+// IP rules never resolve names. Credentials must not follow DNS changes.
+func prefixes(s string) ([]netip.Prefix, error) {
+	var rules []netip.Prefix
+	for _, p := range strings.FieldsFunc(s, func(c rune) bool { return c == ',' || c == '，' || c == ';' || unicode.IsSpace(c) }) {
+		if ip, err := netip.ParseAddr(p); err == nil && ip.Zone() == "" {
+			rules = append(rules, netip.PrefixFrom(ip, ip.BitLen()))
+		} else if prefix, err := netip.ParsePrefix(p); err == nil {
+			rules = append(rules, prefix.Masked())
+		} else {
+			return nil, fmt.Errorf("无效的 IP 或网段 %q", p)
+		}
+	}
+	if len(rules) > 128 {
+		return nil, errors.New("最多填写 128 个 IP 或网段")
+	}
+	return rules, nil
+}
+
+func matchCredential(all []Credential, h Host) (Credential, bool) {
+	if h.Protocol != "ssh" && h.Protocol != "sftp" {
+		return Credential{}, false
+	}
+	ip, _ := netip.ParseAddr(h.Host)
+	best := -2
+	var match Credential
+	tied := false
+	for _, c := range all {
+		if h.User != "" && h.User != c.User {
+			continue
+		}
+		rules, err := prefixes(c.Ranges)
+		if err != nil {
+			continue
+		}
+		score := -2
+		if len(rules) == 0 && c.Default {
+			score = -1
+		}
+		for _, r := range rules {
+			if r.Contains(ip) && r.Bits() > score {
+				score = r.Bits()
+			}
+		}
+		if score > best {
+			match = c
+			best = score
+			tied = false
+		} else if score == best && score >= 0 && match.ID != c.ID {
+			tied = true
+		}
+	}
+	if tied {
+		return Credential{}, false
+	}
+	return match, best == -1
+}
+
+type Protector interface {
+	Seal([]byte) ([]byte, error)
+	Open([]byte) ([]byte, error)
+}
+
+func protect(p Protector, s string) (string, error) {
+	if s == "" {
+		return "", nil
+	}
+	if len(s) > 8192 {
+		return "", errors.New("密码过长")
+	}
+	b, err := p.Seal([]byte(s))
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(b), nil
+}
+func reveal(p Protector, s string) (string, error) {
+	if s == "" {
+		return "", nil
+	}
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err == nil {
+		b, err = p.Open(b)
+	}
+	if err != nil {
+		return "", errors.New("无法用当前 Windows 账号读取保存的密码，请重新输入或清除密码")
+	}
+	defer clear(b)
+	return string(b), nil
+}

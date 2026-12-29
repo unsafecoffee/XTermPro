@@ -1,0 +1,360 @@
+import { call, type Settings, type Snapshot } from './api.ts'
+import {
+  $,
+  $$,
+  esc,
+  icon,
+  tool,
+  action,
+  selected,
+  toggle,
+  note,
+  type Glyph,
+  attempt,
+  toast,
+  textField,
+  confirmBox,
+} from './ui.ts'
+import { gallery, colors, imageFor, background, isLight } from './walls.ts'
+import { shellName } from './api.ts'
+
+const groups: [string, Glyph][] = [
+  ['通用', 'sliders'],
+  ['终端与输入', 'terminal'],
+  ['背景图片', 'paint'],
+  ['命令与批量', 'layers'],
+  ['连接与认证', 'shield'],
+  ['快捷键', 'keyboard'],
+  ['关于', 'info'],
+]
+export const shortcuts = [
+  ['快速连接', 'Ctrl L'],
+  ['本地终端', 'Ctrl T'],
+  ['新建远程会话', 'Ctrl N'],
+  ['切换标签', 'Ctrl Tab'],
+  ['关闭标签', 'Ctrl W'],
+  ['复制选中内容', 'Ctrl Shift C'],
+  ['粘贴', 'Ctrl Shift V'],
+  ['查找终端内容', 'Ctrl Shift F'],
+  ['放大 / 缩小', 'Ctrl 滚轮'],
+  ['还原字号', 'Ctrl 0'],
+  ['打开设置', 'Ctrl ,'],
+]
+export function keycaps(keys: string) {
+  return keys
+    .split(' ')
+    .map((k) => `<kbd>${esc(k)}</kbd>`)
+    .join('')
+}
+export function card(title: string, content: string) {
+  return `<div class="card"><h3>${esc(title)}</h3>${content}</div>`
+}
+export const setting = (title: string, control: string) =>
+  `<div class="setting"><span>${esc(title)}</span>${control}</div>`
+function range(name: string, min: number, max: number, value: number, unit = '') {
+  return `<div class="range"><input type="range" name="${name}" min="${min}" max="${max}" value="${value}"><output>${value}${unit}</output></div>`
+}
+type API = {
+  data: () => Snapshot
+  version: string
+  custom: () => string
+  updated: (s: Settings, custom: string) => void
+  reload: () => Promise<void>
+  restore: () => void
+}
+
+export class Preferences {
+  el = $('#settings')
+  draft!: Settings
+  index = 0
+  selectedGroup = '风景'
+  custom = ''
+  constructor(private api: API) {}
+  get open() {
+    return !this.el.hidden
+  }
+  show(page = 0) {
+    if (this.open) return
+    this.draft = structuredClone(this.api.data().settings)
+    this.selectedGroup =
+      Object.keys(gallery).find((name) => Object.hasOwn(gallery[name], this.draft.wallpaper)) || '风景'
+    this.custom = this.api.custom()
+    this.index = page
+    this.el.hidden = false
+    this.el.innerHTML = `<div class="settings-nav"><h3>设置</h3>${groups.map(([title, g], i) => action(String(i), g, title)).join('')}</div>
+      <div class="settings-body">
+        <header><h2></h2><span class="stretch"></span>${tool('mode', 'sun', '切换主题')}${tool('cancel', 'x', '放弃修改并关闭')}</header>
+        <div class="settings-scroll"><div class="settings-pane"></div></div>
+        <footer><button class="secondary" data-action="discard">取消</button><button class="primary" data-action="done">完成</button></footer>
+      </div>`
+    $$('.settings-nav button', this.el).forEach(
+      (b, i) =>
+        (b.onclick = () => {
+          this.index = i
+          this.render()
+        }),
+    )
+    $('[data-action=mode]', this.el).onclick = () =>
+      this.theme(this.draft.theme === 'light' ? 'dark' : 'light')
+    $('[data-action=cancel]', this.el).onclick = $('[data-action=discard]', this.el).onclick = () =>
+      this.cancel()
+    $('[data-action=done]', this.el).onclick = () => void attempt(() => this.save())
+    this.render()
+  }
+  cancel() {
+    background(this.api.data().settings, this.api.custom())
+    void call('discardImage').catch(() => {})
+    this.hide()
+  }
+  private hide() {
+    this.el.hidden = true
+    this.el.replaceChildren()
+    this.custom = ''
+    this.api.restore()
+  }
+  private async save() {
+    if (this.draft.commands.some((c) => !c.name.trim() || !c.text.trim())) {
+      this.index = 3
+      this.render()
+      throw Error('请填全命令和名称，或删除空白项')
+    }
+    await call('preferences', { settings: this.draft })
+    this.api.updated(this.draft, this.draft.wallpaper === 'custom' ? this.custom : this.api.custom())
+    this.hide()
+  }
+  private theme(v: Settings['theme']) {
+    this.draft.theme = v
+    background(this.draft, this.custom)
+    this.render()
+  }
+  private render() {
+    const pane = $('.settings-pane', this.el)
+    const s = this.draft
+    $$('.settings-nav button', this.el).forEach((b, i) => b.classList.toggle('chosen', this.index === i))
+    $('.settings-body h2', this.el).textContent = groups[this.index][0]
+    $('[data-action=mode]', this.el).innerHTML = icon(s.theme === 'dark' ? 'sun' : 'moon')
+    $('.settings-scroll', this.el).scrollTop = 0
+    switch (this.index) {
+      case 0:
+        pane.innerHTML =
+          card(
+            '外观与启动',
+            setting(
+              '界面主题',
+              `<div class="segmented">${action('dark', 'moon', '深色', s.theme === 'dark' ? 'chosen' : '')}${action('light', 'sun', '浅色', s.theme === 'light' ? 'chosen' : '')}</div>`,
+            ) +
+              setting(
+                '默认本地终端',
+                `<select name="shell">${['powershell', 'cmd', 'pwsh'].map((v) => `<option value="${v}" ${selected(v === s.shell)}>${shellName(v)}</option>`).join('')}</select>`,
+              ) +
+              toggle('confirmClose', '关闭活动会话前确认', s.confirmClose),
+          ) + card('背景图片', setting('终端背景', action('gallery', 'paint', '选择背景', 'secondary')))
+        $('[data-action=dark]', pane).onclick = () => this.theme('dark')
+        $('[data-action=light]', pane).onclick = () => this.theme('light')
+        $('[data-action=gallery]', pane).onclick = () => {
+          this.index = 2
+          this.render()
+        }
+        break
+      case 1:
+        pane.innerHTML =
+          card(
+            '终端显示',
+            setting('终端字号', range('size', 9, 40, s.size, ' px')) +
+              setting(
+                '保留滚动行数',
+                `<select name="history">${[1000, 3000, 5000, 10000, 20000, 50000].map((n) => `<option ${selected(n === s.history)}>${n}</option>`).join('')}</select>`,
+              ),
+          ) +
+          card(
+            '鼠标与选择',
+            toggle('autoCopy', '选中即复制', s.autoCopy) +
+              toggle('rightPaste', '右键粘贴', s.rightPaste, '包含换行或控制字符时先确认。') +
+              `<label class="field"><span>双击选词正则表达式</span>${textField(s.wordPattern, 'wordPattern', '留空时支持 /home/storage/log 和主机:端口')}</label>` +
+              note('采用 Go 正则语法。双击会选中光标所在的完整匹配项。'),
+          )
+        break
+      case 2:
+        this.wallpapers(pane)
+        break
+      case 3: {
+        const rows = () =>
+          s.commands
+            .map(
+              (cmd, i) =>
+                `<div class="command-row">${textField(cmd.name, 'commandname', '名称', `data-i="${i}"`)}<textarea data-i="${i}" name="commandtext" placeholder="要发送的命令" rows="1" spellcheck="false">${esc(cmd.text)}</textarea>${tool('remove', 'trash', '删除快捷命令', 'red')}</div>`,
+            )
+            .join('')
+        pane.innerHTML =
+          card(
+            '快捷命令',
+            `<div id="rows">${rows()}</div>${action('new', 'plus', '添加命令', 'secondary')}`,
+          ) + note('命令先填入输入栏，按 Enter 发送。向多台主机发送时会再次列出目标供你确认。')
+        $('[data-action=new]', pane).onclick = () => {
+          if (s.commands.length >= 50) return toast('最多添加 50 条命令')
+          s.commands.push({ name: '', text: '' })
+          this.render()
+          $$('.command-row input', pane).at(-1)?.focus()
+        }
+        $$('[data-action=remove]', pane).forEach(
+          (btn, i) =>
+            (btn.onclick = () => {
+              s.commands.splice(i, 1)
+              this.render()
+            }),
+        )
+        break
+      }
+      case 4: {
+        const pins = Object.entries(this.api.data().pins)
+        pane.innerHTML =
+          card(
+            '身份验证',
+            toggle('remember', '默认记住密码', s.remember, '密码验证成功后保存，可在单次登录时取消。') +
+              note('会话和密码由当前 Windows 账号保护。关闭此开关不会删除以前保存的密码。'),
+          ) +
+          card(
+            '已信任的 SSH 主机',
+            pins.length
+              ? pins
+                  .map(
+                    ([addr, fp]) =>
+                      `<div class="pin"><div><b>${esc(addr)}</b><small>${esc(fp)}</small></div>${tool('remove', 'trash', '移除指纹', 'red')}</div>`,
+                  )
+                  .join('')
+              : '<p class="muted">首次连接 SSH 时，核对并信任的指纹会显示在这里。</p>',
+          )
+        $$('[data-action=remove]', pane).forEach(
+          (btn, i) =>
+            (btn.onclick = () =>
+              void attempt(async () => {
+                const [id] = pins[i]
+                if (
+                  await confirmBox(
+                    '立即移除主机指纹？',
+                    id + ' 下次连接时会重新请求信任。请先向管理员核对新指纹。',
+                    '移除',
+                    true,
+                  )
+                ) {
+                  await call('remove', { kind: 'pin', id })
+                  await this.api.reload()
+                  this.render()
+                }
+              })),
+        )
+        break
+      }
+      case 5:
+        pane.innerHTML = card(
+          'Windows 快捷键',
+          shortcuts.map(([label, keys]) => setting(label, `<div>${keycaps(keys)}</div>`)).join(''),
+        )
+        break
+      case 6:
+        pane.innerHTML =
+          `<div class="card about"><img src="/icon.png" alt=""><div><h1>XTerm Pro</h1><p>${esc(this.api.version)}　·　Windows</p></div></div>` +
+          card(
+            '运行环境',
+            setting(
+              'WebView2、Windows 数据保护和本地终端',
+              action('check', 'monitor', '开始自检', 'secondary'),
+            ) + '<p class="prompt-text" data-report hidden></p>',
+          ) +
+          card(
+            '本机资料',
+            '<p>安装包与个人资料分开存放。备份服务器列表时，请在会话栏选择「导出服务器 CSV」。</p><code>%LOCALAPPDATA%\\XTerm Pro</code>',
+          ) +
+          card(
+            '项目与许可',
+            '<p>© 2026 unsafecoffee　·　MITNC-1.0</p><p>本版本使用 xterm.js、Wails、Go SSH、SFTP 和 FTP 等组件。完整声明随软件提供。</p>',
+          )
+        const check = $<HTMLButtonElement>('[data-action=check]', pane)
+        const report = $('[data-report]', pane)
+        check.onclick = () =>
+          void attempt(async () => {
+            check.disabled = true
+            report.hidden = false
+            report.textContent = '正在自检…'
+            try {
+              report.textContent = await call<string>('checkEnvironment')
+            } catch (e) {
+              report.textContent = ''
+              throw e
+            } finally {
+              check.disabled = false
+            }
+          })
+        break
+    }
+    pane.oninput = (ev) => {
+      const input = ev.target as HTMLInputElement
+      const key = input.name
+      if (key === 'commandname' || key === 'commandtext') {
+        s.commands[Number(input.dataset.i)][key === 'commandname' ? 'name' : 'text'] = input.value
+      } else if (key === 'shell' || key === 'wordPattern') s[key] = input.value
+      else if (key === 'size' || key === 'history' || key === 'opacity') {
+        s[key] = Number(input.value)
+        const val = input.nextElementSibling
+        if (val) val.textContent = input.value + (key === 'size' ? ' px' : '%')
+        if (key === 'opacity') this.preview(pane)
+      } else if (key === 'confirmClose' || key === 'remember' || key === 'autoCopy' || key === 'rightPaste')
+        s[key] = input.checked
+    }
+  }
+  private preview(pane: HTMLElement) {
+    const s = this.draft
+    const el = $('.wall-preview', pane)
+    el.style.backgroundColor = colors[s.wallpaper] || 'var(--canvas)'
+    el.style.color = isLight(s) ? '#152F49' : '#E2EDF8'
+    const img = $('.wall-image', el)
+    img.style.backgroundImage = imageFor(s.wallpaper, this.custom)
+    img.style.opacity = String(s.opacity / 100)
+    $$('.wall-option', pane).forEach((btn) =>
+      btn.classList.toggle('chosen', btn.dataset.wall === s.wallpaper),
+    )
+    $('.opacity', pane).hidden = !!colors[s.wallpaper] || !s.wallpaper
+  }
+  private wallpapers(pane: HTMLElement) {
+    const s = this.draft
+    const tiles = Object.entries(gallery[this.selectedGroup])
+      .map(
+        ([key, name]) => `<button data-wall="${key}" class="wall-option">
+      <i style='background:${colors[key] || imageFor(key, '', true)} center/cover'>${icon('check')}</i><span>${esc(name)}</span></button>`,
+      )
+      .join('')
+    pane.innerHTML = `<div class="card walls">
+      <div class="wall-preview"><div class="wall-image"></div><pre>PS C:\\Users\\User&gt; <b></b></pre></div>
+      <div class="opacity">${setting('图片不透明度', range('opacity', 0, 100, s.opacity, '%'))}</div>
+      <div class="wall-toolbar">${action('none', 'reset', '无背景', 'secondary')}
+      ${this.custom ? action('custom', 'paint', '我的图片', 'secondary') : ''}<span class="stretch"></span>${action('local', 'up', '从电脑选择…', 'secondary')}</div></div>
+      <div class="card"><div class="categories">${Object.keys(gallery)
+        .map((name) => `<button class="${name === this.selectedGroup ? 'chosen' : ''}">${name}</button>`)
+        .join('')}</div>
+      <div class="wall-grid">${tiles}</div></div>`
+    const choose = (key: string) => {
+      s.wallpaper = key
+      this.preview(pane)
+    }
+    $$('.categories button', pane).forEach(
+      (b) =>
+        (b.onclick = () => {
+          this.selectedGroup = b.textContent!
+          this.wallpapers(pane)
+        }),
+    )
+    $$('.wall-option', pane).forEach((b) => (b.onclick = () => choose(b.dataset.wall!)))
+    $('[data-action=none]', pane).onclick = () => choose('')
+    if (this.custom) $('[data-action=custom]', pane).onclick = () => choose('custom')
+    $('[data-action=local]', pane).onclick = () =>
+      void attempt(async () => {
+        const image = await call<string>('pickImage')
+        if (image) {
+          this.custom = image
+          s.wallpaper = 'custom'
+          this.wallpapers(pane)
+        }
+      })
+    this.preview(pane)
+  }
+}

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>XTerm Pro</title>
+    <link rel="icon" href="/icon.png" />
+    <link rel="stylesheet" href="/main.css" />
+    <script defer src="/main.js"></script>
+  </head>
+  <body>
+    <div id="app">
+      <header id="titlebar">
+        <div class="brand"><img src="/icon.png" alt="" /><b>XTerm Pro</b></div>
+        <form id="quick" autocomplete="off">
+          <i data-icon="zap"></i>
+          <input
+            id="addr"
+            placeholder="快速连接    用户名@主机:端口"
+            aria-label="快速连接"
+            spellcheck="false"
+          />
+          <button type="button" id="choice" title="公共凭据" class="icon" hidden>
+            <i data-icon="key"></i>
+          </button>
+          <button id="quickSend" title="连接" class="icon"><i data-icon="enter"></i></button>
+        </form>
+        <div class="title-space"></div>
+        <nav id="nav" aria-label="工作区"></nav>
+        <div class="caption">
+          <button id="min" title="最小化"><i data-icon="minus"></i></button>
+          <button id="maximize" title="最大化或还原"><i data-icon="square"></i></button>
+          <button id="exit" title="退出 XTerm Pro"><i data-icon="x"></i></button>
+        </div>
+      </header>
+      <div id="workspace">
+        <aside id="sidebar">
+          <label class="search"
+            ><i data-icon="search"></i
+            ><input
+              id="query"
+              type="search"
+              placeholder="搜索名称、IP 或标签"
+              aria-label="搜索会话"
+              spellcheck="false"
+          /></label>
+          <div class="quicklinks">
+            <div class="local-row">
+              <button id="local"><i data-icon="terminal"></i>本地终端<kbd>Ctrl T</kbd></button
+              ><button class="icon" id="shells" title="选择终端"><i data-icon="chevron"></i></button>
+            </div>
+            <button id="stars"><i data-icon="star"></i>我的收藏<span class="count"></span></button>
+            <button id="recent"><i data-icon="history"></i>最近连接<span class="count"></span></button>
+          </div>
+          <div class="list-title">
+            <button id="all">全部会话<span id="total"></span></button><span class="stretch"></span>
+            <button class="icon" id="library" title="导入和导出会话"><i data-icon="more"></i></button>
+            <button class="icon" id="add" title="新建会话"><i data-icon="plus"></i></button>
+          </div>
+          <div id="hosts"></div>
+          <div class="side-bottom">
+            <button id="addSession" class="tint"><i data-icon="plus"></i>新建会话</button>
+            <div class="tools">
+              <button id="credentials" title="公共凭据"><i data-icon="key"></i>公共凭据</button>
+              <span class="stretch"></span>
+              <button class="icon" id="theme" title="切换浅色或深色主题"><i data-icon="sun"></i></button>
+              <button class="icon" id="manage" title="管理服务器"><i data-icon="sliders"></i></button>
+            </div>
+          </div>
+        </aside>
+        <div id="sideGrip"></div>
+        <main>
+          <div id="sessionView">
+            <div id="desk"></div>
+            <div id="welcome"></div>
+            <div id="commandbar" hidden>
+              <div id="snippets"></div>
+              <form id="composer">
+                <button type="button" id="scope"></button>
+                <textarea
+                  id="command"
+                  rows="1"
+                  aria-label="输入命令"
+                  placeholder="输入命令，Shift + Enter 换行"
+                  spellcheck="false"
+                ></textarea>
+                <button class="primary" title="发送命令" id="send"><i data-icon="send"></i>发送</button>
+              </form>
+            </div>
+          </div>
+          <section id="transfer" class="page" hidden></section>
+          <section id="monitor" class="page" hidden></section>
+          <section id="logs" class="page" hidden></section>
+          <footer id="status"></footer>
+        </main>
+        <section id="settings" hidden></section>
+      </div>
+    </div>
+    <div id="alerts" aria-live="polite"></div>
+  </body>
+</html>
