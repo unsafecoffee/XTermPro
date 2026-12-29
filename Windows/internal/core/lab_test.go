@@ -144,6 +144,26 @@ func (l lab) roundTrip(id string) {
 		l.Fatal("unexpected remote listing")
 	}
 }
+func (l lab) tlsUploadSizes(id string) {
+	l.Helper()
+	dir := l.TempDir()
+	// Zero bytes require an explicit data handshake. With larger writes the
+	// server may still be processing data when the client initiates close.
+	for _, n := range []int{0, 1, 65536, 4<<20 + 271} {
+		name := fmt.Sprintf("tls-%d.bin", n)
+		file := filepath.Join(dir, name)
+		data := make([]byte, n)
+		_, _ = rand.Read(data)
+		must(l.T, os.WriteFile(file, data, 0600))
+		l.transfer(id, "up", "/", file, "done")
+		got, e := os.ReadFile(filepath.Join(l.dir, "remote", name))
+		must(l.T, e)
+		if !bytes.Equal(data, got) {
+			l.Fatal("FTPS upload truncated", n, len(got))
+		}
+	}
+}
+
 func TestLoopback(t *testing.T) {
 	python := os.Getenv("XTP_LAB_PY")
 	if python == "" {
@@ -213,6 +233,9 @@ func TestLoopback(t *testing.T) {
 		}
 		l.login(Connect{ID: protocol, Host: l.address(protocol)}, prompts...)
 		l.roundTrip(protocol)
+		if protocol == "ftps" {
+			l.tlsUploadSizes(protocol)
+		}
 		l.cancelTransfers(protocol)
 		l.Close(protocol)
 	}

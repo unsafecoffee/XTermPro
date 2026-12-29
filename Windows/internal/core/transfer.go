@@ -141,7 +141,7 @@ func (j *job) upload(c fsClient, remote, local string) error {
 	}
 	defer src.Close()
 	j.Total = st.Size()
-	return c.upload(j.ctx, remote, meter{j, src})
+	return c.upload(j.ctx, remote, meter{j, src}, j.Total)
 }
 func (j *job) download(c fsClient, remote, local string) error {
 	n, ok, err := c.size(remote)

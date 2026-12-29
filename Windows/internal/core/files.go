@@ -49,6 +49,25 @@ type ftpTransport struct {
 	tls     *tls.Config
 }
 
+// A write-only TLS data channel may still have post-handshake records
+// queued from the server. Send close_notify and drain the peer's shutdown
+// before closing the socket. Closing with unread data can reset TCP before
+// the FTP server has sent the final transfer status on its control channel.
+type ftpTLSData struct{ *tls.Conn }
+
+func (c *ftpTLSData) Close() error {
+	if c.ConnectionState().HandshakeComplete {
+		if err := c.CloseWrite(); err == nil {
+			if tcp, ok := c.NetConn().(*net.TCPConn); ok {
+				_ = tcp.CloseWrite()
+			}
+			_ = c.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
+			var b [1]byte
+			_, _ = c.Read(b[:])
+		}
+	}
+	return c.Conn.Close()
+}
 func (f *ftpTransport) dial(network, address string) (net.Conn, error) {
 	d := net.Dialer{Timeout: 12 * time.Second, KeepAlive: 30 * time.Second}
 	c, err := d.DialContext(f.ctx, network, address)
@@ -70,7 +89,7 @@ func (f *ftpTransport) dial(network, address string) (net.Conn, error) {
 	// jlaffaye/ftp delegates data-channel TLS to a custom dialer. The control
 	// channel is separately upgraded by DialWithExplicitTLS after AUTH TLS.
 	if f.tls != nil {
-		return tls.Client(c, f.tls), nil
+		return &ftpTLSData{tls.Client(c, f.tls)}, nil
 	}
 	return c, nil
 }
@@ -194,10 +213,14 @@ func (f *files) with(ctx context.Context, op func(fsClient) error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if d, ok := ctx.Deadline(); ok {
-		_ = f.transport.control.SetDeadline(d)
-		defer f.transport.control.SetDeadline(time.Time{})
+	// The FTP library sets a deadline during each transfer's final
+	// response. A later transfer must not inherit that old deadline.
+	d, ok := ctx.Deadline()
+	if !ok {
+		d = time.Now().Add(30 * time.Second)
 	}
+	_ = f.transport.control.SetDeadline(d)
+	defer f.transport.control.SetDeadline(time.Time{})
 	stop := interruptOnCancel(ctx, func() {
 		f.transport.mu.Lock()
 		if f.transport.data != nil {
@@ -324,7 +347,7 @@ func (c fsClient) download(src string, dst io.Writer) error {
 	}
 	return err
 }
-func (c fsClient) upload(ctx context.Context, dst string, src io.Reader) error {
+func (c fsClient) upload(ctx context.Context, dst string, src io.Reader, expected int64) error {
 	if _, found, err := c.size(dst); err != nil {
 		return err
 	} else if found {
@@ -352,6 +375,25 @@ func (c fsClient) upload(ctx context.Context, dst string, src io.Reader) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	// Verify the staging object before publishing its final name. SIZE is
+	// optional on FTP servers. SFTP always provides file attributes.
+	var size int64
+	var checked bool
+	if c.s != nil {
+		info, e := c.s.Lstat(tmp)
+		if e != nil {
+			return e
+		}
+		size, checked = info.Size(), true
+	} else if n, e := c.f.FileSize(tmp); e == nil {
+		size, checked = n, true
+	}
+	if checked && size != expected {
+		return errors.New("远端文件大小不一致，已取消上传")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return c.rename(tmp, dst)
 }
