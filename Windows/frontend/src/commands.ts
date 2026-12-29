@@ -1,11 +1,16 @@
 import { type Settings } from './api.ts'
 import { type Tab } from './terminal.ts'
+import { CommandHistory, historyKey } from './history.ts'
 import { $, $$, esc, icon, checked, modal, attempt, tool, toast } from './ui.ts'
 
 export class Composer {
   private mode: 'one' | 'some' | 'all' = 'one'
   private selection = new Set<string>()
   private text = $<HTMLTextAreaElement>('#command')
+  private history = new CommandHistory()
+  private drafts = new WeakMap<Tab, { text: string; caret: number }>()
+  private active?: Tab
+  private sending = false
   constructor(
     private tabs: () => Tab[],
     private current: () => Tab | undefined,
@@ -18,13 +23,54 @@ export class Composer {
       void attempt(() => this.submit())
     }
     this.text.onkeydown = (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      if (e.isComposing || e.keyCode === 229) return
+      if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault()
-        void attempt(() => this.submit())
+        if (!e.repeat) void attempt(() => this.submit())
+        return
       }
+      if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        const draft = this.history.cancel()
+        if (draft) this.showLine(draft)
+        else this.current()?.focus()
+        return
+      }
+      if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(e.key)) return
+      const t = this.current()
+      if (
+        !t?.isShell ||
+        t.state !== 'ready' ||
+        this.text.selectionStart !== this.text.selectionEnd ||
+        /[\r\n]/.test(this.text.value)
+      )
+        return
+      e.preventDefault()
+      const line = this.history.move(
+        historyKey(t.host, t.req.shell),
+        this.line(),
+        e.key.endsWith('Up'),
+        e.key.startsWith('Page'),
+      )
+      if (line) this.showLine(line)
     }
-    this.text.oninput = () => this.fit()
+    this.text.oninput = () => {
+      this.history.reset()
+      this.fit()
+    }
     this.update()
+  }
+  focus() {
+    this.text.focus()
+  }
+  private line() {
+    return { text: this.text.value, caret: this.text.selectionStart }
+  }
+  private showLine(line: { text: string; caret: number }) {
+    this.text.value = line.text
+    this.text.setSelectionRange(line.caret, line.caret)
+    this.fit()
   }
   private fit() {
     this.text.style.height = 'auto'
@@ -80,10 +126,19 @@ export class Composer {
     this.text.focus()
   }
   status() {
+    const current = this.current()
+    $('#commandbar').hidden = !current?.isShell
+    if (this.active !== current) {
+      const line = this.history.cancel() ?? this.line()
+      if (this.active) this.drafts.set(this.active, line)
+      this.active = current
+      this.showLine((current && this.drafts.get(current)) || { text: '', caret: 0 })
+    }
     const available = this.eligible()
     if (!available.length) {
       this.mode = 'one'
       this.selection.clear()
+      if (!this.tabs().length) this.history.discard()
     }
     const btn = $('#scope')
     btn.classList.toggle('multi', this.mode !== 'one')
@@ -91,8 +146,7 @@ export class Composer {
     btn.innerHTML =
       (this.mode === 'one' ? '当前会话' : (this.mode === 'all' ? '全部会话' : '指定会话') + ' · ' + count) +
       icon('chevron')
-    $<HTMLButtonElement>('#send').disabled = !count
-    $('#commandbar').hidden = !this.current()?.isShell
+    $<HTMLButtonElement>('#send').disabled = !count || this.sending
   }
   update() {
     const s = this.settings()
@@ -103,6 +157,7 @@ export class Composer {
     $$('.chip', el).forEach(
       (button, i) =>
         (button.onclick = () => {
+          this.history.reset()
           this.text.value = s.commands[i].text
           this.fit()
           this.text.focus()
@@ -111,6 +166,18 @@ export class Composer {
     this.status()
   }
   private async submit() {
+    if (this.sending) return
+    this.sending = true
+    this.status()
+    try {
+      await this.send()
+    } finally {
+      this.sending = false
+      this.status()
+    }
+  }
+  private async send() {
+    const source = this.current()
     const raw = this.text.value
     if (!raw.trim()) return
     const targets = this.picked()
@@ -126,11 +193,17 @@ export class Composer {
       if (!ok) return
     }
     const results = await Promise.allSettled(targets.map((t) => t.write(raw.replace(/\r?\n/g, '\r') + '\r')))
+    const sent = new Set(
+      targets.filter((_, i) => results[i].status === 'fulfilled').map((t) => historyKey(t.host, t.req.shell)),
+    )
+    for (const key of sent) this.history.record(key, raw)
     const failed = targets.filter((_, i) => results[i].status === 'rejected')
     if (failed.length) throw Error('未能发送到 ' + failed.map((t) => t.title).join('、'))
-    this.text.value = ''
-    this.fit()
-    this.text.focus()
+    if (source === this.current() && this.text.value === raw) {
+      this.history.reset()
+      this.showLine({ text: '', caret: 0 })
+      if (document.activeElement === $('#send') || document.activeElement === document.body) this.focus()
+    } else if (source && this.drafts.get(source)?.text === raw) this.drafts.delete(source)
     if (targets.length > 1) toast('已发送到 ' + targets.length + ' 个终端')
   }
 }

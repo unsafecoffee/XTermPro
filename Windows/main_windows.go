@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -40,6 +41,9 @@ func (n *native) pick(kind string) ([]string, error) {
 	switch kind {
 	case "files":
 		return wr.OpenMultipleFilesDialog(n.context(), opts)
+	case "xtpw":
+		opts.Title = "选择 Windows 版 XTerm Pro 加密备份"
+		opts.Filters = []wr.FileFilter{{DisplayName: "XTerm Pro Windows", Pattern: "*.xtpw"}}
 	case "xtp":
 		opts.Filters = []wr.FileFilter{{DisplayName: "XTerm Pro", Pattern: "*.xtp"}}
 	case "csv":
@@ -55,6 +59,13 @@ func (n *native) pick(kind string) ([]string, error) {
 }
 func (n *native) save(kind, suggestion string) (string, error) {
 	opts := wr.SaveDialogOptions{Title: "另存为", DefaultFilename: suggestion}
+	if kind == "backup" || kind == "backupWithPasswords" {
+		opts.Title = "保存 Windows 加密备份"
+		if kind == "backupWithPasswords" {
+			opts.Title += "（含登录密码）"
+		}
+		opts.Filters = []wr.FileFilter{{DisplayName: "XTerm Pro Windows", Pattern: "*.xtpw"}}
+	}
 	if kind == "export" {
 		opts.Filters = []wr.FileFilter{{DisplayName: "CSV", Pattern: "*.csv"}}
 	}
@@ -153,6 +164,15 @@ func checkEnvironment() (string, bool) {
 	result := func(name string, e error) {
 		if e != nil {
 			failed = true
+			// Reports can be copied to the clipboard. Don't include files or
+			// home directory paths in OS error messages.
+			var pathErr *os.PathError
+			if errors.As(e, &pathErr) {
+				e = pathErr.Err
+			}
+			if errors.Is(e, context.DeadlineExceeded) {
+				e = errors.New("检查超时")
+			}
 			lines = append(lines, name+"  ·  "+e.Error())
 		} else {
 			lines = append(lines, name+"  ·  通过")
@@ -172,17 +192,26 @@ func checkEnvironment() (string, bool) {
 		}
 	}
 	result("Windows DPAPI", e)
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- core.SelfCheck(ctx) }()
-	select {
-	case e := <-done:
-		result("ConPTY / CMD", e)
-	case <-ctx.Done():
-		result("ConPTY / CMD", ctx.Err())
+	result("会话和密码保存后重读", core.CheckProfile(protector))
+	console := func(name string, run func(context.Context) error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- run(ctx) }()
+		select {
+		case e := <-done:
+			result(name, e)
+		case <-ctx.Done():
+			result(name, ctx.Err())
+		}
 	}
-	msg := fmt.Sprintf("XTerm Pro  %s  ·  %s\n\n%s", core.Version, runtime.GOARCH, strings.Join(lines, "\n"))
+	console("ConPTY / CMD", core.SelfCheck)
+	console("ConPTY / Windows PowerShell 中文输出", core.CheckPowerShell)
+	arch := runtime.GOARCH
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	msg := fmt.Sprintf("XTerm Pro  %s  ·  %s  ·  Windows Build %d\n\n%s", core.Version, arch, windows.RtlGetVersion().BuildNumber, strings.Join(lines, "\n"))
 	return msg, failed
 }
 func check() {

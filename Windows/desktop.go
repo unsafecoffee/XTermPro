@@ -1,14 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"os"
 	"path"
@@ -35,26 +31,30 @@ type Desktop struct {
 	pending          []byte
 	importMu         sync.Mutex
 	archive          *core.MacImport
+	backup           backupDialog
 	checkEnvironment func() (string, bool)
 	checking         sync.Mutex
 }
 
 type request struct {
-	ID         string          `json:"id"`
-	Kind       string          `json:"kind"`
-	Name       string          `json:"name"`
-	Text       string          `json:"text"`
-	Password   string          `json:"password"`
-	Forget     bool            `json:"forget"`
-	Cols       int             `json:"cols"`
-	Rows       int             `json:"rows"`
-	Host       core.Host       `json:"host"`
-	Credential core.Credential `json:"credential"`
-	Settings   core.Settings   `json:"settings"`
-	Session    core.Connect    `json:"session"`
-	Answer     core.Reply      `json:"answer"`
-	Dir        string          `json:"dir"`
-	Paths      []string        `json:"paths"`
+	ID            string          `json:"id"`
+	Kind          string          `json:"kind"`
+	Name          string          `json:"name"`
+	Text          string          `json:"text"`
+	Password      string          `json:"password"`
+	WithPasswords bool            `json:"withPasswords"`
+	WithSettings  bool            `json:"withSettings"`
+	WithRules     bool            `json:"withRules"`
+	Forget        bool            `json:"forget"`
+	Cols          int             `json:"cols"`
+	Rows          int             `json:"rows"`
+	Host          core.Host       `json:"host"`
+	Credential    core.Credential `json:"credential"`
+	Settings      core.Settings   `json:"settings"`
+	Session       core.Connect    `json:"session"`
+	Answer        core.Reply      `json:"answer"`
+	Dir           string          `json:"dir"`
+	Paths         []string        `json:"paths"`
 }
 
 func (a *Desktop) Poll() []core.Frame { return a.engine.Poll() }
@@ -188,9 +188,9 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || (format != "jpeg" && format != "png") || cfg.Width < 1 || cfg.Height < 1 || int64(cfg.Width)*int64(cfg.Height) > 32e6 {
-			return nil, errors.New("请选择不超过 3200 万像素的 PNG 或 JPEG 图片")
+		format, err := core.ValidPhoto(data)
+		if err != nil {
+			return nil, err
 		}
 		if action == "pickImage" {
 			a.photoMu.Lock()
@@ -198,6 +198,8 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 			a.photoMu.Unlock()
 		}
 		return "data:image/" + format + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+	case "createBackup", "pickBackup", "previewBackup", "restoreBackup", "discardBackup":
+		return a.handleBackup(action, r)
 	case "pickMacArchive", "previewMac", "importMac", "discardMac":
 		return a.macImport(action, r)
 	case "import":

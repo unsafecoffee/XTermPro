@@ -15,7 +15,7 @@ import (
 	"unicode"
 )
 
-const Version = "2.0.0-preview.1"
+const Version = "2.0.0-preview.2"
 
 func newID() string {
 	var b [16]byte

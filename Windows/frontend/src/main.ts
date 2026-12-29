@@ -304,6 +304,10 @@ function shortcut(e: KeyboardEvent): boolean {
     return true
   }
   if (!t || currentPage !== 'sessionView') return false
+  if (key === 'e' && e.shiftKey && t.isShell) {
+    composer.focus()
+    return true
+  }
   if (key === 'w') {
     void attempt(() => closeTab(t))
     return true

@@ -6,11 +6,9 @@ import (
 	"github.com/creack/pty"
 	"os"
 	"os/exec"
-	"strings"
 )
 
-func checkLine() string            { return "echo XTP-$(echo CONPTY)-OK\nexit 0\n" }
-func containsMarker(s string) bool { return strings.Contains(s, "XTP-CONPTY-OK") }
+func checkLine() string { return "echo XTP-$(echo CONPTY)-OK\nexit 0\n" }
 func openConsole(program string, args []string, home string, cols, rows int) (*console, error) {
 	cmd := exec.Command(program, args...)
 	cmd.Env = []string{"HOME=" + home, "TERM=xterm-256color", "PATH=/usr/bin:/bin", "HISTFILE=/dev/null", "LANG=en_US.UTF-8"}

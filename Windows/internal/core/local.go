@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -55,13 +56,23 @@ func SelfCheck(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return checkConsole(ctx, name, args, checkLine(), "XTP-CONPTY-OK")
+}
+
+func checkConsole(ctx context.Context, name string, args []string, input, marker string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	home, _ := os.UserHomeDir()
 	p, err := openConsole(name, args, home, 80, 25)
 	if err != nil {
 		return err
 	}
 	defer p.close()
-	seen := make(chan bool, 1)
+	// Reap the child even if the first resize or input write fails.
+	done := make(chan error, 1)
+	go func() { done <- p.wait() }()
+	seen := make(chan struct{}, 1)
 	go func() {
 		buf := make([]byte, 2048)
 		var tail string
@@ -71,9 +82,9 @@ func SelfCheck(ctx context.Context) error {
 			if len(tail) > 8192 {
 				tail = tail[len(tail)-4096:]
 			}
-			if containsMarker(tail) {
+			if strings.Contains(tail, marker) {
 				select {
-				case seen <- true:
+				case seen <- struct{}{}:
 				default:
 				}
 			}
@@ -85,11 +96,11 @@ func SelfCheck(ctx context.Context) error {
 	if err := p.resize(95, 31); err != nil {
 		return err
 	}
-	if _, err := io.WriteString(p.in, checkLine()); err != nil {
-		return err
+	if input != "" {
+		if _, err := io.WriteString(p.in, input); err != nil {
+			return err
+		}
 	}
-	done := make(chan error, 1)
-	go func() { done <- p.wait() }()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -101,6 +112,8 @@ func SelfCheck(ctx context.Context) error {
 	select {
 	case <-seen:
 		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-time.After(time.Second):
 		return errors.New("未收到本地终端自检输出")
 	}

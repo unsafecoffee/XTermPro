@@ -32,6 +32,8 @@ type testDialogs struct{ dir string }
 
 func (d testDialogs) pick(k string) ([]string, error) {
 	switch k {
+	case "xtpw":
+		return []string{filepath.Join(d.dir, "ui-backup.xtpw")}, nil
 	case "xtp":
 		return []string{filepath.Join(os.Getenv("XTP_MAC_FIXTURES"), "encrypted.xtp")}, nil
 	case "image":
@@ -46,14 +48,14 @@ func (d testDialogs) pick(k string) ([]string, error) {
 	return nil, errors.New("unsupported picker")
 }
 func (d testDialogs) save(k, name string) (string, error) {
+	if k == "backup" || k == "backupWithPasswords" {
+		return filepath.Join(d.dir, "ui-backup.xtpw"), nil
+	}
 	return filepath.Join(d.dir, "download-"+suggestFile(name)), nil
 }
 func (d testDialogs) approveUpload([]string, string) bool { return false }
-func TestDesktopUI(t *testing.T) {
-	if os.Getenv("XTP_UI_LAB") != "1" {
-		t.Skip("use npm run test:ui")
-	}
-	dir := t.TempDir()
+func labStore(t *testing.T, dir string) (*core.Store, labKey) {
+	t.Helper()
 	var key [32]byte
 	_, _ = rand.Read(key[:])
 	block, _ := aes.NewCipher(key[:])
@@ -62,7 +64,80 @@ func TestDesktopUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := Desktop{engine: core.NewBroker(store), ui: testDialogs{dir}}
+	return store, labKey{gcm}
+}
+
+type extensionless struct{ testDialogs }
+
+func (d extensionless) save(kind, name string) (string, error) {
+	return filepath.Join(d.dir, "ui-backup"), nil
+}
+
+func TestBackupDialogLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	store, _ := labStore(t, dir)
+	d := Desktop{engine: core.NewBroker(store), ui: extensionless{testDialogs{dir}}}
+	defer d.engine.Shutdown()
+	host, err := store.SaveHost(core.Host{Host: "check.invalid", User: "fixture"}, "only-in-backup", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(op string, r request) any {
+		t.Helper()
+		v, err := d.handleBackup(op, r)
+		if err != nil {
+			t.Fatal(op, err)
+		}
+		return v
+	}
+	fail := func(op string, r request) {
+		t.Helper()
+		if _, err := d.handleBackup(op, r); err == nil {
+			t.Fatalf("unexpected success: %s", op)
+		}
+	}
+	r := request{Password: "test-backup-password", WithPasswords: true}
+	run("createBackup", r)
+	fail("createBackup", request{Password: "different-password"})
+	if err := store.Remove("host", host.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.ID = run("pickBackup", request{}).(string)
+	fail("restoreBackup", r)
+	old := r
+	r.ID = run("pickBackup", request{}).(string)
+	run("discardBackup", old)
+	fail("previewBackup", old)
+	if err := os.Remove(filepath.Join(dir, "ui-backup.xtpw")); err != nil {
+		t.Fatal(err)
+	}
+	preview := run("previewBackup", r).(core.BackupPreview)
+	data, err := json.Marshal(preview)
+	if err != nil || strings.Contains(string(data), "check.invalid") || strings.Contains(string(data), "only-in-backup") ||
+		preview.Hosts != 1 || preview.Passwords != 1 || len(store.Snapshot().Hosts) != 0 {
+		t.Fatal("preview contained private values or changed the inventory")
+	}
+	fail("previewBackup", r)
+	fail("restoreBackup", old)
+	run("restoreBackup", r)
+	fail("restoreBackup", r)
+	if got := store.Snapshot().Hosts; len(got) != 1 || !got[0].Saved || got[0].ID == host.ID {
+		t.Fatal("unexpected restored inventory")
+	}
+}
+
+func TestDesktopUI(t *testing.T) {
+	if os.Getenv("XTP_UI_LAB") != "1" {
+		t.Skip("use npm run test:ui")
+	}
+	dir := t.TempDir()
+	store, key := labStore(t, dir)
+	a := Desktop{engine: core.NewBroker(store), ui: testDialogs{dir}, checkEnvironment: func() (string, bool) {
+		if err := core.CheckProfile(key); err != nil {
+			return err.Error(), true
+		}
+		return "测试环境\n临时资料库读写通过", false
+	}}
 	defer a.engine.Shutdown()
 	python := os.Getenv("XTP_LAB_PY")
 	if python != "" {

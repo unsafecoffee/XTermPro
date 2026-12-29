@@ -182,6 +182,28 @@ func TestLocalConsole(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	must(t, SelfCheck(ctx))
+	cancel()
+	if !errors.Is(SelfCheck(ctx), context.Canceled) {
+		t.Fatal("console started after cancellation")
+	}
+}
+
+func TestProfileCheck(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"TMP", "TEMP", "TMPDIR"} {
+		t.Setenv(name, dir)
+	}
+	key := memoryKey()
+	must(t, CheckProfile(key))
+	key.fail = true
+	if err := CheckProfile(key); err == nil || strings.Contains(err.Error(), dir) {
+		t.Fatal("self-test did not report a private failure")
+	}
+	files, err := os.ReadDir(dir)
+	must(t, err)
+	if len(files) != 0 {
+		t.Fatal("self-test left temporary files")
+	}
 }
 func TestDirectoryQuoting(t *testing.T) {
 	for _, bad := range []string{"../foo", "/tmp/../test", "/a\r\nb", "a", "/a\x00b"} {

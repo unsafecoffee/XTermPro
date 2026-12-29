@@ -1,17 +1,28 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-func checkLine() string            { return "set XTP_CHECK=CONPTY\r\necho XTP-%XTP_CHECK%-OK\r\nexit /b 0\r\n" }
-func containsMarker(s string) bool { return strings.Contains(s, "XTP-CONPTY-OK") }
+func checkLine() string { return "set XTP_CHECK=CONPTY\r\necho XTP-%XTP_CHECK%-OK\r\nexit /b 0\r\n" }
+
+// CheckPowerShell runs the built-in shell without any user startup files.
+// Generate the Unicode marker in the child so input echo cannot pass the test.
+func CheckPowerShell(ctx context.Context) error {
+	name, args, err := shellCommand("powershell")
+	if err != nil {
+		return err
+	}
+	const command = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;[Console]::WriteLine('XTP-'+[char]0x4E2D+[char]0x6587+'-OK')"
+	args = append(args, "-NoProfile", "-NonInteractive", "-Command", command)
+	return checkConsole(ctx, name, args, "", "XTP-中文-OK")
+}
 
 var updateConsole = windows.NewLazySystemDLL("kernel32.dll").NewProc("UpdateProcThreadAttribute")
 

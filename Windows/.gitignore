@@ -6,3 +6,4 @@ out/
 *.test
 .playwright/
 test-results/
+*.xtpw

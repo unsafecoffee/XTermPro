@@ -16,6 +16,7 @@ import {
   confirmBox,
 } from './ui.ts'
 import { gallery, colors, imageFor, background, isLight } from './walls.ts'
+import { renderBackup } from './backup.ts'
 import { shellName } from './api.ts'
 
 const groups: [string, Glyph][] = [
@@ -25,6 +26,7 @@ const groups: [string, Glyph][] = [
   ['命令与批量', 'layers'],
   ['连接与认证', 'shield'],
   ['快捷键', 'keyboard'],
+  ['备份与恢复', 'files'],
   ['关于', 'info'],
 ]
 export const shortcuts = [
@@ -39,6 +41,10 @@ export const shortcuts = [
   ['放大 / 缩小', 'Ctrl 滚轮'],
   ['还原字号', 'Ctrl 0'],
   ['打开设置', 'Ctrl ,'],
+  ['聚焦命令输入栏', 'Ctrl Shift E'],
+  ['输入栏按前缀翻历史', 'PageUp PageDown'],
+  ['输入栏逐条翻历史', '↑ ↓'],
+  ['滚动终端输出', 'Shift PageUp / PageDown'],
 ]
 export function keycaps(keys: string) {
   return keys
@@ -252,18 +258,47 @@ export class Preferences {
         )
         break
       case 6:
+        renderBackup(
+          pane,
+          this.api.data(),
+          async (applySettings) => {
+            await this.api.reload()
+            if (applySettings) {
+              const s = this.api.data().settings
+              const custom =
+                s.wallpaper === 'custom'
+                  ? await call<string>('image').catch(() => {
+                      toast('无法显示恢复的背景', true)
+                      return ''
+                    })
+                  : this.api.custom()
+              this.api.updated(s, custom)
+              this.custom = custom
+              this.draft = structuredClone(s)
+              this.selectedGroup =
+                Object.keys(gallery).find((name) => Object.hasOwn(gallery[name], s.wallpaper)) || '风景'
+            }
+            this.render()
+          },
+          () =>
+            JSON.stringify(this.draft) !== JSON.stringify(this.api.data().settings) ||
+            this.custom !== this.api.custom(),
+        )
+        break
+      case 7:
         pane.innerHTML =
           `<div class="card about"><img src="/icon.png" alt=""><div><h1>XTerm Pro</h1><p>${esc(this.api.version)}　·　Windows</p></div></div>` +
           card(
             '运行环境',
-            setting(
-              'WebView2、Windows 数据保护和本地终端',
-              action('check', 'monitor', '开始自检', 'secondary'),
-            ) + '<p class="prompt-text" data-report hidden></p>',
+            setting('运行库、密码保存和终端中文输出', action('check', 'monitor', '开始自检', 'secondary')) +
+              '<p>自检使用临时测试资料，不连接服务器。</p>' +
+              '<div data-check-result hidden><p class="prompt-text" role="status" data-report></p>' +
+              action('copyReport', 'copy', '复制自检结果', 'secondary') +
+              '</div>',
           ) +
           card(
             '本机资料',
-            '<p>安装包与个人资料分开存放。备份服务器列表时，请在会话栏选择「导出服务器 CSV」。</p><code>%LOCALAPPDATA%\\XTerm Pro</code>',
+            '<p>安装包与个人资料分开存放。需要换机时，可在「备份与恢复」中创建加密备份。</p><code>%LOCALAPPDATA%\\XTerm Pro</code>',
           ) +
           card(
             '项目与许可',
@@ -271,15 +306,26 @@ export class Preferences {
           )
         const check = $<HTMLButtonElement>('[data-action=check]', pane)
         const report = $('[data-report]', pane)
+        const copy = $<HTMLButtonElement>('[data-action=copyReport]', pane)
+        copy.onclick = () =>
+          void attempt(async () => {
+            if (!report.textContent || !(await window.runtime.ClipboardSetText(report.textContent))) {
+              throw new Error('无法复制自检结果')
+            }
+            toast('已复制自检结果')
+          })
         check.onclick = () =>
           void attempt(async () => {
             check.disabled = true
-            report.hidden = false
+            copy.hidden = true
+            $('[data-check-result]', pane).hidden = false
             report.textContent = '正在自检…'
             try {
               report.textContent = await call<string>('checkEnvironment')
+              copy.hidden = false
             } catch (e) {
               report.textContent = ''
+              $('[data-check-result]', pane).hidden = true
               throw e
             } finally {
               check.disabled = false

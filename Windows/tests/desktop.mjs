@@ -5,7 +5,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 const { XTP_UI_URL: url, XTP_UI_TOKEN: token, XTP_UI_DIR: dir } = process.env
 assert.ok(url?.startsWith('http://127.0.0.1:') && dir && token)
-const screenshots = 'out/screens'
+const screenshots = process.env.XTP_SCREEN_DIR || 'out/screens'
 await fs.mkdir(screenshots, { recursive: true })
 const engine = process.env.XTP_BROWSER === 'firefox' ? firefox : chromium
 const home = path.join(dir, 'web-home')
@@ -14,6 +14,7 @@ for (const name of ['Desktop', 'Downloads', 'Documents', 'Movies', 'Music', 'Pic
   await fs.mkdir(path.join(home, name), { recursive: true })
 const browser = await engine.launch({
   headless: true,
+  args: engine === chromium ? ['--run-all-compositor-stages-before-draw'] : [],
   env: { ...process.env, HOME: home, CFFIXED_USER_HOME: home },
 })
 const page = await browser.newPage({
@@ -85,7 +86,8 @@ const wait = (ms) => page.waitForTimeout(ms)
 const shot = async (name) => {
   await page.mouse.move(2, 1)
   await wait(190)
-  await page.screenshot({ path: path.join(screenshots, name + '.png') })
+  if (process.env.XTP_NO_SHOTS !== '1')
+    await page.screenshot({ path: path.join(screenshots, name + '.png'), timeout: 5000 })
 }
 try {
   await page.goto(url)
@@ -190,6 +192,14 @@ try {
   await shot('03-settings')
   await page.getByRole('button', { name: '原神' }).click()
   await $('[data-wall=liyue]').click()
+  await $('.settings-nav [data-action="7"]').click()
+  const copyReport = $('[data-action=copyReport]')
+  assert.equal(await copyReport.isVisible(), false)
+  await $('[data-action=check]').click()
+  await copyReport.waitFor()
+  await copyReport.click()
+  assert.equal(await page.evaluate(() => window.runtime.ClipboardGetText()), '测试环境\n临时资料库读写通过')
+  console.log('Passed isolated profile check and optional report copy (test transport)')
   await $('.settings-body [data-action=cancel]').click()
   assert.equal(await $('#settings').isVisible(), false)
   assert.ok(!(await $('html').getAttribute('style')).includes('liyue'))
@@ -213,7 +223,44 @@ try {
     await wait(90)
     assert.equal(await $('.drop-guide').count(), 0)
   }
+  const command = $('#command')
+  await screen.click()
+  await page.keyboard.press('Control+Shift+e')
+  assert.equal(await command.evaluate((el) => el === document.activeElement), true)
+  for (const text of ['echo match-old', 'pwd', 'echo match-new', 'echo other']) {
+    await command.fill(text)
+    await command.press('Enter')
+    await page.waitForFunction(() => !document.querySelector('#command').value)
+  }
+  await command.fill('echo match-draft')
+  await command.evaluate((el) => el.setSelectionRange(10, 10))
+  for (const [key, expected] of [
+    ['PageUp', 'echo match-new'],
+    ['PageUp', 'echo match-old'],
+    ['PageDown', 'echo match-new'],
+    ['PageDown', 'echo match-draft'],
+    ['ArrowUp', 'echo other'],
+    ['Escape', 'echo match-draft'],
+  ]) {
+    await command.press(key)
+    assert.equal(await command.inputValue(), expected)
+  }
+  assert.equal(await command.evaluate((el) => el.selectionStart), 10)
+  assert.doesNotMatch(await terms().innerText(), /match-draft/)
+  await command.fill('first\nsecond')
+  await command.press('PageUp')
+  assert.equal(await command.inputValue(), 'first\nsecond')
+  await command.fill('draft for tab one')
   await addLocal()
+  assert.equal(await command.inputValue(), '')
+  await command.fill('draft for tab two')
+  await focusTab(0).click()
+  assert.equal(await command.inputValue(), 'draft for tab one')
+  await command.fill('')
+  await focusTab(1).click()
+  assert.equal(await command.inputValue(), 'draft for tab two')
+  await command.fill('')
+  console.log('Passed composer prefix search, non-submission, full draft and separate tab drafts')
   await addLocal()
   const order = () => $('[data-tab]').evaluateAll((list) => list.map((v) => v.dataset.tab))
   const [one, two, three] = await order()
@@ -250,6 +297,11 @@ try {
   assert.equal(await $('.pane').count(), 1)
   await $('[data-tab] [data-action=close]').first().click()
   assert.equal(await $('.pane').count(), 0)
+  await $('#welcome').waitFor()
+  await addLocal()
+  await command.press('ArrowUp')
+  assert.equal(await command.inputValue(), '')
+  await $('[data-tab] [data-action=close]').first().click()
   await $('#welcome').waitFor()
   console.log('Passed drag-to-end, nested dock, focus, batch and close')
   await $('#alerts .toast').first().waitFor({ state: 'detached' })
@@ -386,6 +438,90 @@ try {
     assert.equal(await $('.host').count(), n + 2)
     console.log('Passed Mac encrypted backup preview, cancel and merge')
   }
+  const countBeforeBackup = await $('.host').count()
+  const goBackup = async () => {
+    await $('#nav [data-action=settings]').click()
+    await btn('备份与恢复').click()
+    await btn('创建备份').waitFor()
+  }
+  const cancelSettings = () => $('.settings-body [data-action=cancel]').click()
+  const secret = 'test-ui-备份密码'
+  await goBackup()
+  await $('#alerts .toast').first().waitFor({ state: 'detached' })
+  await shot('09-backup')
+  await page.setViewportSize({ width: 920, height: 600 })
+  const fits = (item) => item.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+  assert.ok(await fits($('.backup-actions')))
+  await btn('创建备份').click()
+  assert.ok(await fits($('dialog .modal-body')))
+  assert.equal(await $('dialog [name=withPasswords]').isChecked(), false)
+  await $('dialog [name=password]').fill(secret)
+  await $('dialog [name=confirm]').fill('bad-test')
+  await $('dialog [type=submit]').click()
+  await $('dialog .form-error').waitFor()
+  await $('dialog [name=confirm]').fill(secret)
+  await $('dialog [name=withPasswords]').check()
+  await $('dialog [type=submit]').click()
+  await dialog().waitFor({ state: 'detached' })
+  const sealed = await fs.readFile(path.join(dir, 'ui-backup.xtpw'))
+  assert.equal(sealed.includes('server-299.'), false)
+  assert.equal(sealed.includes(secret), false)
+  await cancelSettings()
+  await $('#query').fill('server-299.')
+  await $('.host').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '删除会话' }).click()
+  await $('dialog [type=submit]').click()
+  await $('.host').waitFor({ state: 'detached' })
+  await $('#query').fill('')
+  assert.equal(await $('.host').count(), countBeforeBackup - 1)
+  await $('#theme').click()
+  await $('html[data-theme=light]').waitFor()
+  await goBackup()
+  const openBackup = async (wrong) => {
+    await btn('选择备份').click()
+    if (wrong) {
+      await $('dialog [name=password]').fill('incorrect-test-key')
+      await btn('解锁并预览').click()
+      await $('dialog .form-error').waitFor()
+      assert.match(await $('dialog .form-error').innerText(), /密码不正确/)
+    }
+    await $('dialog [name=password]').fill(secret)
+    await btn('解锁并预览').click()
+    await btn('确认合并').waitFor()
+    assert.equal(await $('dialog [name=withSettings]').isChecked(), false)
+    const numbers = await $('dialog .backup-metrics b').allTextContents()
+    assert.deepEqual(numbers, ['1', String(countBeforeBackup - 1), '0', '0'])
+    assert.doesNotMatch(await dialog().innerText(), /example\.org|test-ui-/)
+  }
+  await openBackup(true)
+  assert.ok(await fits($('dialog .modal-body')))
+  const confirmPosition = await btn('确认合并').boundingBox()
+  assert.ok(confirmPosition.y >= 0 && confirmPosition.y + confirmPosition.height <= 600)
+  await page.setViewportSize({ width: 1400, height: 875 })
+  await $('#alerts .toast').first().waitFor({ state: 'detached' })
+  await shot('10-restore')
+  await $('dialog header [data-action=dismiss]').click()
+  assert.equal(await $('.host').count(), countBeforeBackup - 1)
+  await openBackup(false)
+  await $('dialog [name=withSettings]').check()
+  await btn('确认合并').click()
+  await $('html[data-theme=dark]').waitFor()
+  await cancelSettings()
+  assert.equal(await $('.host').count(), countBeforeBackup)
+  await $('#query').fill('server-299.')
+  assert.equal(await $('.host').count(), 1)
+  await $('#query').fill('')
+  if (process.env.XTP_LAB_PY) {
+    assert.equal(await $('[data-tab][data-state=ready]').count(), 1)
+    await $('#command').fill('echo still-connected')
+    await $('#command').press('Enter')
+    await page.waitForFunction(() =>
+      document.querySelector('.xterm-rows').innerText.includes('still-connected'),
+    )
+  }
+  console.log(
+    'Passed encrypted export, incorrect password, preview cancellation, duplicate-safe restore and live connection',
+  )
   assert.deepEqual(errors, [])
   console.log('Desktop smoke passed')
 } catch (e) {

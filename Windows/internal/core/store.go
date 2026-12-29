@@ -31,10 +31,11 @@ type state struct {
 }
 
 type Store struct {
-	mu   sync.RWMutex
-	file string
-	p    Protector
-	data state
+	mu       sync.RWMutex
+	file     string
+	p        Protector
+	data     state
+	revision uint64
 }
 
 const maxStore = 32 << 20
@@ -87,11 +88,33 @@ func (s *Store) Snapshot() Snapshot {
 
 // Apply to a private copy so a failed disk write cannot change the active vault.
 func (s *Store) change(apply func(*state) error) error {
+	return s.changeWithImage(nil, apply)
+}
+
+// Put the new photo in the inactive slot before committing the profile. Cleanup
+// stays under the same lock, so a concurrent save cannot remove the active slot.
+func (s *Store) changeWithImage(photo []byte, apply func(*state) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := state{Snapshot: s.data.Snapshot.clone(), Secrets: maps.Clone(s.data.Secrets), AlternateImage: s.data.AlternateImage}
 	if err := apply(&next); err != nil {
 		return err
+	}
+	oldPath := ""
+	if len(photo) > 0 && next.Settings.Wallpaper == "custom" {
+		oldPath = s.imagePath(next.AlternateImage)
+		next.AlternateImage = !next.AlternateImage
+		path := s.imagePath(next.AlternateImage)
+		if err := AtomicWrite(path, photo); err != nil {
+			return err
+		}
+		defer func() {
+			if s.data.AlternateImage == next.AlternateImage {
+				_ = os.Remove(oldPath)
+			} else {
+				_ = os.Remove(path)
+			}
+		}()
 	}
 	plain, err := json.Marshal(next)
 	if err != nil {
@@ -109,9 +132,24 @@ func (s *Store) change(apply func(*state) error) error {
 		return err
 	}
 	s.data = next
+	s.revision++
 	return nil
 }
 func AtomicWrite(name string, b []byte) error {
+	return stageFile(name, b, os.Rename)
+}
+
+// CreateBackupFile commits to a previously unused name. In particular a
+// suffix added after a save dialog must not overwrite an unconfirmed file.
+func CreateBackupFile(name string, b []byte) error {
+	err := stageFile(name, b, installDownload)
+	if errors.Is(err, os.ErrExist) {
+		return errors.New("同名备份已存在，请选择其他文件名")
+	}
+	return err
+}
+
+func stageFile(name string, b []byte, commit func(string, string) error) error {
 	f, err := os.CreateTemp(filepath.Dir(name), ".xtp-*.part")
 	if err != nil {
 		return err
@@ -127,7 +165,7 @@ func AtomicWrite(name string, b []byte) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), name)
+	return commit(f.Name(), name)
 }
 func (s *Store) imagePath(alternate bool) string {
 	name := "background.bin"
@@ -142,31 +180,15 @@ func (s *Store) BackgroundPath() string {
 	return s.imagePath(s.data.AlternateImage)
 }
 
-// A draft image is written to the inactive path. Only the atomic settings
-// commit switches the active copy. Failed saves keep the previous image.
 func (s *Store) Preferences(v Settings, image []byte) error {
 	if err := v.validate(); err != nil {
 		return err
 	}
-	var old, next string
-	err := s.change(func(d *state) error {
+	return s.changeWithImage(image, func(d *state) error {
+		v.Commands = slices.Clone(v.Commands)
 		d.Settings = v
-		if v.Wallpaper == "custom" && len(image) > 0 {
-			old = s.imagePath(d.AlternateImage)
-			d.AlternateImage = !d.AlternateImage
-			next = s.imagePath(d.AlternateImage)
-			return AtomicWrite(next, image)
-		}
 		return nil
 	})
-	if next != "" {
-		if err != nil {
-			_ = os.Remove(next)
-		} else {
-			_ = os.Remove(old)
-		}
-	}
-	return err
 }
 func (d Snapshot) host(id string) (Host, bool) {
 	for _, h := range d.Hosts {
