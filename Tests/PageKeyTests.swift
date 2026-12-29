@@ -6,12 +6,129 @@ import Testing
 
 private final class PageKeySink: TerminalViewDelegate {
     var input = [String]()
-    func send(source: TerminalView, data: ArraySlice<UInt8>) { input.append(String(decoding: data, as: UTF8.self)) }
-    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+    var bells = 0
+    weak var processView: LocalProcessTerminalView?
+    func bell(source: TerminalView) { bells += 1 }
+    func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        input.append(String(decoding: data, as: UTF8.self))
+        processView?.send(source: source, data: data)
+    }
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+        processView?.sizeChanged(source: source, newCols: newCols, newRows: newRows)
+    }
     func setTerminalTitle(source: TerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+// Construct wheel input only for this view, without posting events to the desktop.
+@MainActor private func wheelEvent(_ lines: Int32, zoom: Bool = false) throws -> NSEvent {
+    let wheel = try #require(
+        CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0))
+    wheel.flags = zoom ? .maskCommand : []
+    return try #require(NSEvent(cgEvent: wheel))
+}
+
+@Test @MainActor func wheelAfterZoomScrollsShellHistoryWithoutTyping() throws {
+    let view = ConsoleView(frame: NSRect(x: 0, y: 0, width: 860, height: 320))
+    let sink = PageKeySink()
+    view.terminalDelegate = sink
+    view.apply(Preferences())
+    view.feed(text: (1...160).map { "row \($0)\r\n" }.joined())
+    for direction: Int32 in [1, -1, 1] {
+        let old = view.font.pointSize
+        view.zoomWheel(try wheelEvent(direction, zoom: true))
+        try #require(view.font.pointSize != old)
+        let bottom = view.terminal.buffer.yDisp
+        try #require(bottom > view.terminal.rows)
+        view.scrollWheel(with: try wheelEvent(3))
+        #expect(view.terminal.buffer.yDisp < bottom)
+        view.scrollWheel(with: try wheelEvent(-3))
+        #expect(view.terminal.buffer.yDisp == bottom)
+        #expect(sink.input.isEmpty)
+    }
+}
+
+@Test @MainActor func wheelAfterZoomPreservesFullScreenCursorKeys() throws {
+    let view = ConsoleView(frame: NSRect(x: 0, y: 0, width: 860, height: 320))
+    let sink = PageKeySink()
+    view.terminalDelegate = sink
+    view.apply(Preferences())
+    view.feed(text: "\u{1b}[?1049h\u{1b}[?1h")
+    func scroll() throws -> [String] {
+        sink.input.removeAll()
+        view.scrollWheel(with: try wheelEvent(1))
+        view.scrollWheel(with: try wheelEvent(-1))
+        return sink.input
+    }
+    let original = try scroll()
+    try #require(original == ["\u{1b}OA", "\u{1b}OB"])
+    view.zoomWheel(try wheelEvent(1, zoom: true))
+    let zoomed = try scroll()
+    #expect(zoomed == original)
+    view.zoomText(0)
+    let restored = try scroll()
+    #expect(restored == original)
+    // A host can still explicitly reset to normal cursor keys.
+    view.feed(text: "\u{1b}[!p")
+    view.zoomWheel(try wheelEvent(-1, zoom: true))
+    let normal = try scroll()
+    #expect(normal == ["\u{1b}[A", "\u{1b}[B"])
+}
+
+@MainActor private func withRunningPager(
+    _ program: String, exercise: @MainActor (ConsoleView, PageKeySink) async throws -> Void
+) async throws {
+    let root = try temporary()
+    let view = ConsoleView(frame: NSRect(x: 0, y: 0, width: 860, height: 320))
+    let sink = PageKeySink()
+    sink.processView = view
+    view.terminalDelegate = sink
+    view.apply(Preferences())
+    defer {
+        view.terminate()
+        try? Files.fm.removeItem(at: root)
+    }
+    let vim = program == "/usr/bin/vim"
+    try (1...200).map { "sample-\($0)\n" }.joined().write(
+        to: root.appendingPathComponent("test.txt"), atomically: true, encoding: .utf8)
+    view.startProcess(
+        executable: program, args: vim ? ["-Nu", "NONE", "-i", "NONE", "-n", "-X", "-R", "test.txt"] : ["test.txt"],
+        environment: ["TERM=xterm-256color", "HOME=\(root.path)", "PATH=/usr/bin:/bin", "LC_ALL=C"],
+        currentDirectory: root.path)
+    try await exercise(view, sink)
+    view.send(txt: vim ? ":q!\r" : "q")
+}
+
+@Test(arguments: ["/usr/bin/vim", "/usr/bin/less"])
+@MainActor func wheelAfterZoomMovesInRunningPager(program: String) async throws {
+    try await withRunningPager(program) { view, sink in
+        let vim = program == "/usr/bin/vim"
+        @MainActor func check(_ expected: Int) async throws {
+            @MainActor func line() -> String? {
+                guard view.terminal.isCurrentBufferAlternate else { return nil }
+                let row = vim ? view.terminal.getCursorLocation().y : 0
+                return view.terminal.getLine(row: row)?.translateToString(trimRight: true).clean
+            }
+            for _ in 0..<150 {
+                if line() == "sample-\(expected)" || sink.bells != 0 { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(sink.bells == 0)
+            let actual = line()
+            try #require(actual == "sample-\(expected)")
+        }
+        try await check(1)
+        view.scrollWheel(with: try wheelEvent(-2))
+        try await check(3)
+        view.zoomWheel(try wheelEvent(1, zoom: true))
+        view.scrollWheel(with: try wheelEvent(-3))
+        try await check(6)
+        view.zoomWheel(try wheelEvent(-1, zoom: true))
+        view.scrollWheel(with: try wheelEvent(2))
+        try await check(4)
+    }
 }
 
 @MainActor private func pageKey(
@@ -63,40 +180,27 @@ private final class PageKeySink: TerminalViewDelegate {
 
 @Test(arguments: ["/usr/bin/vim", "/usr/bin/less"])
 @MainActor func pageKeysScrollInsideTheRunningProgram(program: String) async throws {
-    let root = try temporary()
-    let view = ConsoleView(frame: NSRect(x: 0, y: 0, width: 860, height: 320))
-    defer {
-        view.terminate()
-        try? Files.fm.removeItem(at: root)
-    }
-    let rows = (1...200).map { "sample-\($0)" }.joined(separator: "\n") + "\n"
-    try rows.write(to: root.appendingPathComponent("test.txt"), atomically: true, encoding: .utf8)
-    let vim = program == "/usr/bin/vim"
-    let args = vim ? ["-Nu", "NONE", "-i", "NONE", "-n", "-X", "-R", "test.txt"] : ["test.txt"]
-    view.startProcess(
-        executable: program, args: args,
-        environment: ["TERM=xterm-256color", "HOME=\(root.path)", "PATH=/usr/bin:/bin", "LC_ALL=C"],
-        currentDirectory: root.path)
-    func checkTop(first: Bool) async throws {
-        func matches() -> Bool {
-            guard view.terminal.isCurrentBufferAlternate,
-                let top = view.terminal.getLine(row: 0)?.translateToString(trimRight: true).clean,
-                top.hasPrefix("sample-"), let number = Int(top.dropFirst("sample-".count))
-            else { return false }
-            return first ? number == 1 : number > 1
+    try await withRunningPager(program) { view, _ in
+        @MainActor func checkTop(first: Bool) async throws {
+            @MainActor func matches() -> Bool {
+                guard view.terminal.isCurrentBufferAlternate,
+                    let top = view.terminal.getLine(row: 0)?.translateToString(trimRight: true).clean,
+                    top.hasPrefix("sample-"), let number = Int(top.dropFirst("sample-".count))
+                else { return false }
+                return first ? number == 1 : number > 1
+            }
+            for _ in 0..<150 {
+                if matches() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try #require(matches())
         }
-        for _ in 0..<150 {
-            if matches() { return }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try #require(matches())
+        try await checkTop(first: true)
+        view.keyDown(with: try pageKey(.pageDown))
+        try await checkTop(first: false)
+        view.keyDown(with: try pageKey(.pageUp))
+        try await checkTop(first: true)
     }
-    try await checkTop(first: true)
-    view.keyDown(with: try pageKey(.pageDown))
-    try await checkTop(first: false)
-    view.keyDown(with: try pageKey(.pageUp))
-    try await checkTop(first: true)
-    view.send(txt: vim ? ":q!\r" : "q")
 }
 
 @Test(arguments: ["/bin/bash", "/bin/zsh"])
@@ -259,5 +363,15 @@ private final class PageKeySink: TerminalViewDelegate {
     remote.view.keyDown(with: try pageKey(.pageDown))
     remote.view.send(txt: "!")
     try await waitFor("page-keys 1b5b357e1b5b367e21")
+    remote.enter("fixture wheel-zoom")
+    try await waitFor("wheel-zoom ready")
+    try #require(remote.view.terminal.isCurrentBufferAlternate)
+    remote.view.zoomWheel(try wheelEvent(1, zoom: true))
+    remote.view.scrollWheel(with: try wheelEvent(1))
+    remote.view.zoomWheel(try wheelEvent(-1, zoom: true))
+    remote.view.scrollWheel(with: try wheelEvent(-1))
+    remote.view.send(txt: "!")
+    try await waitFor("wheel-zoom 1b4f411b4f4221")
+    #expect(!remote.view.terminal.isCurrentBufferAlternate)
     #expect(studio.journal.history.isEmpty)
 }

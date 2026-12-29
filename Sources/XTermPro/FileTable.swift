@@ -293,7 +293,9 @@ struct FileList: NSViewRepresentable {
             proposedDropOperation op: NSTableView.DropOperation
         ) -> NSDragOperation {
             guard let tab = b.session, tab.live, tab.site != nil, !b.path.isEmpty else { return [] }
-            if !remote {
+            if !remote, let from = info.draggingSource as? FilterEntryTable {
+                guard from.handler?.canDrop(into: b) == true else { return [] }
+            } else if !remote {
                 guard let from = info.draggingSource as? EntryTable, from.controller?.remote == true,
                     from.controller?.b === b,
                     from.controller?.dragEndpoint == tab.serial
@@ -322,6 +324,11 @@ struct FileList: NSViewRepresentable {
                     let tab = b.session
                 else { return false }
                 b.desk.upload(urls, target: tab, directory: dest ?? b.path, scp: b.useSCP)
+            } else if let from = info.draggingSource as? FilterEntryTable, let handler = from.handler {
+                guard handler.canDrop(into: b) else { return false }
+                handler.model.transfer(
+                    b, folder: dest.map { URL(fileURLWithPath: $0) } ?? b.local,
+                    extract: false, items: handler.drag)
             } else {
                 guard let from = info.draggingSource as? EntryTable, let sender = from.controller, sender.remote,
                     sender.b === b,

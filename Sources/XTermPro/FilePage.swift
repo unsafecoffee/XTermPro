@@ -39,6 +39,7 @@ struct FilePage: View {
                 browser.loadLocal(browser.local)
                 browser.rebind()
             }
+            .onDisappear { browser.closeFilter() }
     }
     var toolbar: some View {
         HStack(spacing: 9) {
@@ -86,9 +87,14 @@ struct FilePage: View {
                 } label: {
                     Text(L("批量传输", "Batch"))
                 }.menuStyle(.borderlessButton).fixedSize()
-                Button(L("下载", "Download")) { browser.download(browser.selection, folder: browser.local) }.buttonStyle(
-                    IceButton(compact: true)
-                ).disabled(browser.selection.isEmpty || browser.localBusy || browser.busy)
+                if let model = browser.advanced {
+                    FilterDownload(browser: browser, model: model)
+                } else {
+                    Button(L("下载", "Download")) { browser.download(browser.selection, folder: browser.local) }
+                        .buttonStyle(
+                            IceButton(compact: true)
+                        ).disabled(browser.remotePick.isEmpty || browser.localBusy || browser.busy)
+                }
                 Button(L("上传至 ", "Upload to ") + tab.title.cut(14)) { upload(tab) }.buttonStyle(
                     IceButton(primary: true, compact: true)
                 ).disabled(browser.path.isEmpty || browser.localBusy || browser.busy)
@@ -192,8 +198,9 @@ struct TransferRow: View {
                     }
                     Tool("xmark.circle", L("取消传输", "Cancel transfer"), size: 23) { job.control.cancel() }
                 } else {
-                    if job.state != .done {
-                        Tool("arrow.clockwise", L("重试", "Retry"), size: 23, tint: .ice) { transfers.retry(job) }
+                    if job.state != .done && (record.filtered != true || job.retrySubset != nil) {
+                        let label = job.retrySubset == nil ? L("重试", "Retry") : L("仅重试未完成的文件", "Retry unfinished files")
+                        Tool("arrow.clockwise", label, size: 23, tint: .ice) { transfers.retry(job) }
                     }
                     Tool("folder", L("显示所在位置", "Show destination"), size: 23) {
                         if record.direction == .download {
@@ -263,20 +270,11 @@ struct FilePanel: View {
                         Tool("xmark", L("关闭", "Close"), size: 16) { browser.problem = nil }
                     }.foregroundStyle(Color.hot).padding(9).background(Color.warm)
                 }
-                Hairline()
-                FileList(browser: browser, remote: remote, compact: compact, files: display, selected: picks)
-                    .allowsHitTesting(!loading)
-                    .overlay { if display.isEmpty { empty.allowsHitTesting(false) } }
-                Hairline()
-                HStack {
-                    Text(L("\(display.count) 项", "\(display.count) items"))
-                    if !picks.isEmpty { Text(L("已选 \(picks.count)", "\(picks.count) selected")) }
-                    Spacer(minLength: 3)
-                    if remote && !browser.free.isEmpty { Text(L("可用 ", "Free ") + browser.free) }
-                    if remote && desk.section == .terminal {
-                        Tool("arrow.up.arrow.down", L("传输队列", "Queue"), size: 19) { desk.activate(.files) }
-                    }
-                }.font(.caption).foregroundStyle(Color.muted).padding(.horizontal, 12).frame(height: 26)
+                if remote, !compact, let model = browser.advanced {
+                    FileFilterPanel(browser: browser, model: model, regular: regularTable)
+                } else {
+                    regularTable
+                }
             } else {
                 offline
             }
@@ -284,6 +282,25 @@ struct FilePanel: View {
             .onAppear { address = path }
             .onChange(of: path) { _, new in address = new }
             .onChange(of: desk.selected) { _, _ in if remote { address = browser.path } }
+    }
+    private var regularTable: some View {
+        let visible = display
+        return VStack(spacing: 0) {
+            Hairline()
+            FileList(browser: browser, remote: remote, compact: compact, files: visible, selected: picks)
+                .allowsHitTesting(!loading)
+                .overlay { if visible.isEmpty { empty.allowsHitTesting(false) } }
+            Hairline()
+            HStack {
+                Text(L("\(visible.count) 项", "\(visible.count) items"))
+                if !picks.isEmpty { Text(L("已选 \(picks.count)", "\(picks.count) selected")) }
+                Spacer(minLength: 3)
+                if remote && !browser.free.isEmpty { Text(L("可用 ", "Free ") + browser.free) }
+                if remote && desk.section == .terminal {
+                    Tool("arrow.up.arrow.down", L("传输队列", "Queue"), size: 19) { desk.activate(.files) }
+                }
+            }.font(.caption).foregroundStyle(Color.muted).padding(.horizontal, 12).frame(height: 26)
+        }
     }
     var empty: some View {
         Text(
@@ -308,7 +325,25 @@ struct FilePanel: View {
             Spacer(minLength: 3)
             if loading { ProgressView().controlSize(.small) }
             if enabled {
+                if remote && !compact {
+                    Button {
+                        if browser.advanced != nil {
+                            browser.closeFilter()
+                        } else {
+                            let model = FileFilterModel()
+                            model.draft.name = browser.query
+                            browser.query = ""
+                            searching = false
+                            browser.remotePick = []
+                            browser.advanced = model
+                        }
+                    } label: {
+                        Label(L("筛选", "Filter"), systemImage: "line.3.horizontal.decrease")
+                    }.buttonStyle(IceButton(primary: browser.advanced != nil, compact: true)).fixedSize()
+                        .help(L("高级筛选", "Advanced filter")).disabled(browser.busy || browser.path.isEmpty)
+                }
                 Tool("magnifyingglass", L("搜索", "Search"), selected: searching, size: 24) {
+                    if remote { browser.closeFilter() }
                     searching.toggle()
                     if !searching { query.wrappedValue = "" }
                 }

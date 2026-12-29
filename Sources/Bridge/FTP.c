@@ -6,11 +6,22 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <pthread.h>
 typedef struct {
     void *object;
     XTPProgress callback;
+    XTPChunk sink;
+    int64_t remaining;
 } XTPContext;
+static size_t forward_chunk(void *ptr, size_t width, size_t count, void *opaque) {
+    XTPContext *ctx = opaque;
+    size_t bytes = width * count;
+    if (ctx->remaining < 0 || bytes > (uint64_t)ctx->remaining || ctx->sink(ctx->object, ptr, bytes))
+        return 0;
+    ctx->remaining -= (int64_t)bytes;
+    return bytes;
+}
 static int report(void *opaque, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
     XTPContext *ctx = opaque;
     if (ctx->callback)
@@ -36,10 +47,11 @@ static void curlinit(void) { curl_global_init(CURL_GLOBAL_DEFAULT); }
 const char *xt_reason(XTPFTPResult *result) { return result->reason; }
 int xt_ftp(const char *url, const char *username, const char *password, int tls, int implicit, const char *caFile,
            const char *method, const char *file, int64_t resume, const char *commands, void *object,
-           XTPProgress callback, XTPFTPResult *r) {
+           XTPProgress callback, XTPChunk sink, int64_t endOffset, XTPFTPResult *r) {
     pthread_once(&once, curlinit);
     memset(r, 0, sizeof(*r));
-    XTPContext ctx = {object, callback};
+    XTPContext ctx = {object, callback, sink, endOffset - resume};
+    char range[64];
     CURL *c = curl_easy_init();
     if (!c)
         return -1;
@@ -78,7 +90,12 @@ int xt_ftp(const char *url, const char *username, const char *password, int tls,
         SET(CURLOPT_XFERINFODATA, &ctx);
         SET(CURLOPT_NOPROGRESS, 0L);
     }
-    if (!strcmp(method, "STOR") || !strcmp(method, "RETR")) {
+    if (sink) {
+        snprintf(range, sizeof(range), "%" PRId64 "-%" PRId64, resume, endOffset - 1);
+        SET(CURLOPT_RANGE, range);
+        SET(CURLOPT_WRITEFUNCTION, forward_chunk);
+        SET(CURLOPT_WRITEDATA, &ctx);
+    } else if (!strcmp(method, "STOR") || !strcmp(method, "RETR")) {
         const int upload = !strcmp(method, "STOR");
         int fd = open(file,
                       O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK |
@@ -128,6 +145,8 @@ int xt_ftp(const char *url, const char *username, const char *password, int tls,
         }
     }
     code = curl_easy_perform(c);
+    if (code == CURLE_OK && sink && ctx.remaining != 0)
+        code = CURLE_PARTIAL_FILE;
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &r->code);
 end:
     if (io && fclose(io) != 0 && !code)

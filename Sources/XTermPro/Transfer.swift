@@ -33,6 +33,7 @@ struct TransferRecord: Identifiable, Codable {
     var status = TransferState.waiting
     var detail = ""
     var scp = false
+    var filtered: Bool? = nil
     var zmodem: Bool? = nil
     var endpoint: String? = nil
     var transport: Transport? = nil
@@ -275,6 +276,8 @@ final class TransferJob: ObservableObject, Identifiable {
     var id: UUID { record.id }
     var control: TransferControl
     var sessionToken: EndpointToken?
+    var retrySubset: FileSubset?
+    var interrupted = false
     var state: TransferState { record.status }
     var fraction: Double { total <= 0 ? (state == .done ? 1 : 0) : min(1, Double(progress) / Double(total)) }
     var eta: String { rate > 0 ? prettyDuration(Double(max(0, total - progress)) / rate) : "—" }
@@ -318,7 +321,8 @@ final class Transfers: ObservableObject {
         } catch { studio.focused?.message(error.localizedDescription) }
     }
     func retry(_ job: TransferJob) {
-        guard let studio, !studio.store.isLocked, !job.state.active,
+        let pending = job.retrySubset
+        guard job.record.filtered != true || pending != nil, let studio, !studio.store.isLocked, !job.state.active,
             let tab = studio.allSessions.first(where: {
                 $0.host?.id == job.record.hostID && $0.live
                     && (job.record.endpoint == nil || job.record.endpoint == $0.displayHost?.address)
@@ -329,13 +333,18 @@ final class Transfers: ObservableObject {
             return
         }
         let original = tab.serial
+        let action = pending.map {
+            L("仅重试未完成的 \($0.entries.count) 个文件", "Retry \($0.entries.count) unfinished files")
+        } ?? L("重试传输？", "Retry transfer?")
         guard
             Dialog.confirm(
-                L("重试传输？", "Retry transfer?"),
+                action,
                 (tab.displayHost?.address ?? tab.title) + "\n" + job.record.local.path + "\n" + job.record.remote,
                 L("重试", "Retry"), destructive: false)
         else { return }
-        guard !studio.store.isLocked, tab.serial == original, tab.live, tab.site != nil else {
+        guard !studio.store.isLocked, tab.serial == original, tab.live, tab.site != nil,
+            list.contains(where: { $0 === job })
+        else {
             Dialog.warn(L("连接已变化，未开始重试", "Connection changed. Retry cancelled."))
             return
         }
@@ -344,22 +353,31 @@ final class Transfers: ObservableObject {
         r.status = .waiting
         r.date = Date()
         r.detail = ""
-        add(r, session: tab)
+        if let pending { r.name = pending.displayName }
+        add(r, session: tab, subset: pending)
     }
-    func add(_ record: TransferRecord, session: Session) {
+    func add(_ record: TransferRecord, session: Session, subset: FileSubset? = nil) {
         guard let studio, !studio.store.isLocked, let site = session.site, session.live else { return }
         let prefs = studio.store.prefs
         pool.maxConcurrentOperationCount = prefs.number("parallel", 1...12)
         var record = record
         record.endpoint = session.displayHost?.address
         record.transport = session.displayHost?.transport
-        if site.ssh == nil { record.scp = false }
+        if site.ssh == nil || subset != nil { record.scp = false }
+        if subset != nil { record.filtered = true }
         let job = TransferJob(record, limit: prefs.number(record.direction == .upload ? "upLimit" : "downLimit"))
         let token = session.serial
         job.sessionToken = token
         list.insert(job, at: 0)
         persist()
+        var lastProgress = 0.0
+        let throttle = subset != nil
         job.control.update = { [weak job] count, speed in
+            if throttle {
+                let now = ProcessInfo.processInfo.systemUptime
+                guard now - lastProgress >= 0.12 else { return }
+                lastProgress = now
+            }
             DispatchQueue.main.async {
                 job?.progress = count
                 job?.rate = speed
@@ -382,11 +400,23 @@ final class Transfers: ObservableObject {
             verifyState: { active in DispatchQueue.main.async { job.record.status = active ? .checking : .running } })
         pool.addOperation { [weak self, weak session] in
             DispatchQueue.main.async { job.record.status = .running }
+            let attempt = FileSubset.Attempt()
             let outcome = Result { () throws -> TransferReport in
                 try job.control.wait()
                 guard mainSync({ session?.serial == token && session?.live == true }) else { throw SFTPError.closed }
+                if let subset {
+                    let fs = try site.open()
+                    defer { fs.close() }
+                    return try subset.perform(
+                        fs: fs, folder: record.local, control: job.control, verify: engine.verify,
+                        progress: engine.progress, attempt: attempt)
+                }
                 return try engine.perform()
             }
+            let remaining: FileSubset?
+            if case .failure = outcome, let subset {
+                remaining = attempt.remaining(subset)
+            } else { remaining = nil }
             DispatchQueue.main.async { [weak session] in
                 guard let self else { return }
                 switch outcome {
@@ -396,9 +426,25 @@ final class Transfers: ObservableObject {
                     if value.files == 1 && !value.finalPath.isEmpty { job.record.detail += " · " + value.finalPath }
                     job.progress = value.total
                 case .failure(let err):
-                    let cancelled = err is CancellationError || job.control.cancelled
+                    let cancelled = (err is CancellationError || job.control.cancelled)
+                        && !(job.interrupted && remaining != nil)
+                    if !cancelled, let remaining {
+                        // Keep at most one full search budget across failed jobs.
+                        let used = self.list.reduce(0) { $0 + ($1.retrySubset?.entries.count ?? 0) }
+                        if used + remaining.entries.count <= FileScanner.maxEntries {
+                            job.retrySubset = remaining
+                        }
+                    }
                     job.record.status = cancelled ? .cancelled : .failed
                     job.record.detail = cancelled ? "" : err.localizedDescription
+                    if !cancelled, let remaining {
+                        let count = remaining.entries.count
+                        let reason = job.interrupted ? L("连接已断开", "Disconnected") : err.localizedDescription
+                        let detail = job.retrySubset == nil
+                            ? L("请重新筛选", "Filter again")
+                            : L("\(count) 个未完成", "\(count) unfinished")
+                        job.record.detail = detail + " · " + reason
+                    }
                 }
                 self.persist()
                 self.objectWillChange.send()
@@ -414,7 +460,10 @@ final class Transfers: ObservableObject {
         }
     }
     func stop(_ token: EndpointToken) {
-        for job in list where job.state.active && job.sessionToken == token { job.control.cancel() }
+        for job in list where job.state.active && job.sessionToken == token && !job.control.cancelled {
+            job.interrupted = true
+            job.control.cancel()
+        }
     }
     func stopAll() { for job in list where job.state.active { job.control.cancel() } }
 }

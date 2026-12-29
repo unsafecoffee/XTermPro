@@ -26,7 +26,7 @@ Only the application bundle is replaced. Servers, credentials, master password, 
 
 Press `⌘T` for a local zsh login shell. Run `echo hello`. This terminal runs on your Mac.
 
-Hold `⌘` and scroll with the mouse wheel or two fingers on the trackpad to temporarily resize the text in the pane under the pointer. Scrolling alone still works for scrollback. You can also use `⌘=` and `⌘-`. Press `⌘0` in a zoomed pane to restore its configured font size.
+Hold `⌘` and scroll with the mouse wheel or two fingers on the trackpad to temporarily resize the text in the pane under the pointer. Release `⌘` to scroll through terminal history or navigate the current file in Vim or less. You can also use `⌘=` and `⌘-`. Press `⌘0` in a zoomed pane to restore its configured font size.
 
 ### Choose a background
 
@@ -186,6 +186,21 @@ Nested SSH, switched users and containers do not redirect the app’s file conne
 Press `⌘U`. Choose dual panes, a bottom panel or a side panel. Drag local items to the remote pane to upload. Drag back to download. Transfer buttons, clipboard and Finder drops are also available.
 
 File-to-terminal and terminal-to-file following are separate options. The former sends a directory change at a recognized idle prompt. The latter needs reliable shell reports. File operations use the displayed path.
+
+### Find files around an incident
+
+1. Open **Files → Dual pane**. Choose the receiving folder on the left. In the remote pane open the directory, click **Filter** and enter a filename fragment. Use `.*` for a regular expression such as `^app.*\.log`. Enable **Subfolders** to include nested paths. The sliders button also lets you include the same path on other connected sessions, up to 16 in total.
+2. Choose **Automatic**. Enter a time and the number of minutes before and after it, or select a start and end time. Both endpoint seconds count. The default window is five minutes each way. Files match when the timestamp or time interval in the name overlaps the window. A date alone covers the whole day.
+3. For active files without dates in their names, enable **Sample undated files**. Choose **File contents** to use sampling regardless of the name. **Modified** uses the file's modification time. Check **Uncertain** for missing timestamps or unavailable samples. Estimates assume that the records are in order. For out-of-order or recently rotated logs, refresh and download originals by name.
+4. Use Command or Shift to select files. Download to the left pane or drag them into Finder. The app preserves relative paths and separates hosts. Built-in downloads rename duplicates. With a time window active, **Export range** streams matching text records and their continuation lines to separate `.filtered.log` files. Archives, binary files and files without matches are skipped. Download archives intact.
+
+Local time is the default. Under the sliders, enter a zone such as `UTC`, `+08:00` or `Asia/Shanghai`. Explicit record offsets take precedence. Common calendar dates, compact timestamps and Unix seconds or milliseconds are recognized. A custom format can look like `dd/MM/yyyy HH:mm:ss,SSS`.
+
+Opening the filter or typing does not scan the server. Each press of **Filter** reads the remote directory again, including new archives and changes to active files. A search examines up to 50,000 entries. Per session the search visits up to 512 directories, 32 levels deep, and samples up to 32 files at 8 KiB per end. The line limit is 2 MiB.
+
+The default export reads every line up to the file size at the start of the transfer. For chronological logs, open the sliders and enable **Speed up ordered log exports** before applying the filter. The app locates the time range in SFTP text files of at least 8 MiB and keeps whole records and continuation lines. Ambiguous or out-of-order samples trigger a full read. Sampling cannot detect every inversion, so leave this option off for merged or unordered logs. FTP, FTPS and small files use the full read.
+
+After a failed built-in download or export, reconnect to the original host and retry from the queue. Only unfinished files are read again. Completed outputs stay in place and the time window and relative paths are preserved. Up to 50,000 outstanding files are retained in memory. Run a new search after cancelling, removing a task or quitting.
 
 ### Multiple machines
 

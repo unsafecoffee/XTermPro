@@ -4,6 +4,8 @@ import Foundation
 private final class FTPProgress {
     var control: TransferControl
     var offset: Int64
+    var sink: ((Data) throws -> Void)?
+    var failure: Error?
     init(_ c: TransferControl, _ start: Int64) {
         control = c
         offset = start
@@ -28,7 +30,7 @@ final class FTP: RemoteFS {
     }
     private func request(
         _ path: String, _ method: String = "", commands: [String] = [], file: String = "", offset: Int64 = 0,
-        control: TransferControl? = nil
+        control: TransferControl? = nil, until end: Int64 = 0, sink: ((Data) throws -> Void)? = nil
     ) throws -> String {
         guard path.isLine, commands.allSatisfy(\.isLine), path.first == "/", !path.split(separator: "/").contains("..")
         else { throw Failure(L("无效 FTP 路径", "Invalid FTP path")) }
@@ -46,6 +48,19 @@ final class FTP: RemoteFS {
         defer { free(result.result) }
         let tracker = FTPProgress(control ?? TransferControl(), offset)
         tracker.control.reset(offset)
+        tracker.sink = sink
+        let send: XTPChunk = { ptr, bytes, count in
+            guard let ptr, let bytes else { return 1 }
+            let context = Unmanaged<FTPProgress>.fromOpaque(ptr).takeUnretainedValue()
+            do {
+                try context.control.wait()
+                try context.sink?(Data(bytes: bytes, count: count))
+                return 0
+            } catch {
+                context.failure = error
+                return 1
+            }
+        }
         let rc = withExtendedLifetime(tracker) {
             xt_ftp(
                 url, host.login.user.nilIfEmpty ?? "anonymous", password, tls ? 1 : 0, implicit ? 1 : 0, caFile, method,
@@ -58,27 +73,47 @@ final class FTP: RemoteFS {
                         try context.control.report(context.offset + max(down, up))
                         return 0
                     } catch { return 1 }
-                }, &result)
+                }, sink == nil ? nil : send, end, &result)
         }
         if control?.cancelled == true { throw CancellationError() }
+        if let e = tracker.failure { throw e }
         if rc != 0 {
             throw Failure("\(host.transport.rawValue) \(result.code) · " + String(cString: xt_reason(&result)))
         }
         guard let p = result.result else { return "" }
         return String(decoding: UnsafeRawBufferPointer(start: p, count: result.size), as: UTF8.self)
     }
+    func read(
+        _ remote: String, from offset: Int64, until end: Int64, control: TransferControl,
+        sink: @escaping (Data) throws -> Void
+    ) throws {
+        guard offset >= 0, end >= offset else { throw Failure("Invalid range") }
+        if offset == end { return }
+        _ = try request(remote, offset: offset, control: control, until: end, sink: sink)
+    }
     func home() throws -> String { "/" }
     func close() {}
-    func list(_ path: String) throws -> [FileEntry] {
+    func list(_ path: String) throws -> [FileEntry] { try listing(path) }
+    func filterList(_ path: String, control: TransferControl) throws -> [FileEntry] {
+        // MLSD can report symlinks as their target. Cross-check human-readable
+        // entries only when the user explicitly requests a recursive scan.
+        let entries = try listing(path, control: control)
+        let plain = try listing(path, control: control, plain: true)
+        let links = Set(plain.lazy.filter { $0.kind == .link }.map(\.path))
+        return entries.filter { !links.contains($0.path) }
+    }
+    private func listing(_ path: String, control: TransferControl? = nil, plain: Bool = false) throws -> [FileEntry] {
         let target = path.hasSuffix("/") ? path : path + "/"
         var list = [FileEntry]()
         do {
-            let text = try request(target, "MLSD")
+            if plain { throw Failure("LIST") }
+            let text = try request(target, "MLSD", control: control)
             let df = DateFormatter()
             df.locale = Locale(identifier: "en_US_POSIX")
             df.timeZone = TimeZone(secondsFromGMT: 0)
             df.dateFormat = "yyyyMMddHHmmss"
             for row in text.split(whereSeparator: \.isNewline) {
+                if control?.cancelled == true { throw CancellationError() }
                 let pair = row.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
                 guard pair.count == 2 else { continue }
                 let name = String(pair[1])
@@ -101,8 +136,10 @@ final class FTP: RemoteFS {
             }
             if list.isEmpty && !text.clean.isEmpty { throw Failure("LIST") }
         } catch {
-            let text = try request(target, "LIST")
+            try control?.wait()
+            let text = try request(target, "LIST", control: control)
             for row in text.split(whereSeparator: \.isNewline) {
+                if control?.cancelled == true { throw CancellationError() }
                 let p = row.split(maxSplits: 8, whereSeparator: \.isWhitespace).map(String.init)
                 guard p.count == 9, let first = p[0].first, "d-l".contains(first) else { continue }
                 let name = first == "l" ? p[8].components(separatedBy: " -> ")[0] : p[8]
@@ -116,7 +153,7 @@ final class FTP: RemoteFS {
                 throw Failure(L("无法解读远端目录列表", "Unsupported FTP listing format"))
             }
         }
-        return FileEntry.sorted(list)
+        return control == nil ? FileEntry.sorted(list) : list
     }
     func stat(_ path: String) throws -> FileEntry? {
         if path == "/" { return FileEntry(path: "/", kind: .directory, size: 0) }

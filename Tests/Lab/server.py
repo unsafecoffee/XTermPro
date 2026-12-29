@@ -29,11 +29,28 @@ with socket.socket() as fwd:
     forwardPort=fwd.getsockname()[1]
     (root/"forward").write_text(str(forwardPort))
 class Files(asyncssh.SFTPServer):
-    def read(self, file_obj, offset, size):
+    async def scandir(self, path):
+        # Send a real directory over SFTP without creating 50,001 disk files.
+        if path == b"/xtp-test-many":
+            attrs = asyncssh.SFTPAttrs(size=1024, permissions=0o100600)
+            for index in range(50001):
+                name = f"service{index}.log".encode()
+                yield asyncssh.SFTPName(name, name, attrs)
+            return
+        async for entry in super().scandir(path):
+            yield entry
+
+    async def read(self, file_obj, offset, size):
+        if os.fsdecode(file_obj.name).endswith("/slow-cancel.log"):
+            await asyncio.sleep(0.015)
         # Some SFTP servers legally return a short read before EOF.
         if os.fsdecode(file_obj.name).endswith("/limited-blocks"):
             size = min(size, 7301)
-        return super().read(file_obj, offset, size)
+        block = super().read(file_obj, offset, size)
+        if os.fsdecode(file_obj.name).endswith("/metered-ordered.log"):
+            with (root / "payload-count").open("a") as meter:
+                meter.write(str(len(block)) + "\n")
+        return block
 class Server(asyncssh.SSHServer):
     def begin_auth(self,u):return True
     def password_auth_supported(self):return True
@@ -87,7 +104,12 @@ async def proc(p):
         elif p.command=="fixture slow":await asyncio.sleep(3);p.exit(0)
         elif p.command.startswith("echo "):p.stdout.write(p.command[5:]+"\n");p.exit(0)
         elif p.command.startswith("df -Pk "):p.stdout.write("21740390\n");p.exit(0)
-        elif "xtp-stats" in p.command:p.stdout.write(f"XT|CPU|{int(asyncio.get_running_loop().time())*100}|{int(asyncio.get_running_loop().time())*76}\nXT|MEM|800|320\nXT|DISK|1000|400\nXT|LOAD|0.21 0.14 0.10\nXT|UP|3600\n");p.exit(0)
+        elif "xtp-stats" in p.command:
+            # The terminal bar and monitor can sample within the same second.
+            # Use one high-resolution clock for both cumulative CPU counters.
+            ticks = int(asyncio.get_running_loop().time() * 1000)
+            p.stdout.write(f"XT|CPU|{ticks*100}|{ticks*76}\nXT|MEM|800|320\nXT|DISK|1000|400\nXT|LOAD|0.21 0.14 0.10\nXT|UP|3600\n")
+            p.exit(0)
         elif p.command=="pwd":p.stdout.write("/\n");p.exit(0)
         else:p.stderr.write("Fixture: command is not implemented\n");p.exit(1)
         return
@@ -105,13 +127,25 @@ async def proc(p):
             except asyncssh.TerminalSizeChanged:
                 continue
         if not line or line.strip()=="exit":break
-        if line.strip() == "fixture page-keys":
-            # Read the two VT sequences and a sentinel without line editing.
+        if line.strip() in ("fixture page-keys", "fixture wheel-zoom"):
+            # A pager selects application cursor keys and receives window
+            # size changes interleaved with input when the user zooms.
+            wheel = line.strip() == "fixture wheel-zoom"
+            label = "wheel-zoom" if wheel else "page-keys"
             p.channel.set_line_mode(False)
-            p.stdout.write("page-keys ready\n")
+            if wheel:
+                p.stdout.write("\033[?1049h\033[?1h")
+            p.stdout.write(label + " ready\n")
             try:
-                raw = await p.stdin.readexactly(9)
-                p.stdout.write("page-keys " + raw.encode().hex() + "\n")
+                raw = ""
+                while len(raw) < (7 if wheel else 9):
+                    try:
+                        raw += await p.stdin.readexactly(1)
+                    except asyncssh.TerminalSizeChanged:
+                        continue
+                if wheel:
+                    p.stdout.write("\033[?1l\033[?1049l")
+                p.stdout.write(label + " " + raw.encode().hex() + "\n")
             finally:
                 p.channel.set_line_mode(True)
         elif line.strip() == "cd /silent":

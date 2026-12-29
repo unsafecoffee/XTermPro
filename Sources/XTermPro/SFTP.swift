@@ -239,7 +239,8 @@ final class SFTP: RemoteFS {
             return try p.attrs(path)
         } catch let e as SFTPError where e.code == 2 { return nil }
     }
-    func list(_ path: String) throws -> [FileEntry] {
+    func list(_ path: String) throws -> [FileEntry] { try listing(path, scanning: false) }
+    private func listing(_ path: String, scanning: Bool) throws -> [FileEntry] {
         var p = try request(11, 102) { $0.string(path) }
         let h = try p.blob()
         defer { release(h) }
@@ -254,10 +255,13 @@ final class SFTP: RemoteFS {
                     _ = try out.blob()
                     let entry = try out.attrs(path.remoteAppending(name))
                     if FileEntry.legalLeaf(name) { files.append(entry) }
+                    // One extra item lets the scanner report truncation. The
+                    // rest of this packet is already buffered, so CLOSE is safe.
+                    if scanning && files.count > FileScanner.maxEntries { return files }
                 }
             } catch let e as SFTPError where e.code == 1 { break }
         }
-        return FileEntry.sorted(files)
+        return scanning ? files : FileEntry.sorted(files)
     }
     func mkdir(_ path: String) throws {
         try request(14) {
@@ -354,6 +358,85 @@ final class SFTP: RemoteFS {
         }
     }
     func receive(_ remote: String, to local: URL, size: Int64, offset: Int64, control: TransferControl) throws {
+        let file = try TransferFile.destination(local, offset: offset)
+        defer { try? file.close() }
+        try file.seek(toOffset: UInt64(offset))
+        try read(remote, from: offset, until: size, control: control) { try file.write(contentsOf: $0) }
+        try file.synchronize()
+    }
+    func filterList(_ path: String, control: TransferControl) throws -> [FileEntry] {
+        transfer = control
+        defer { transfer = nil }
+        return try listing(path, scanning: true)
+    }
+    func read(
+        _ remote: String, from offset: Int64, until size: Int64, control: TransferControl,
+        sink: @escaping (Data) throws -> Void
+    ) throws {
+        try readRange(remote, from: offset, until: size, control: control, ordered: nil, planned: { _, _ in }, sink: sink)
+    }
+
+    /// Open once for both ends and pipeline the two small reads. FSTAT
+    /// resolves the size on the open handle after the directory scan.
+    func sample(_ entry: inout FileEntry, control: TransferControl) throws -> (Data, Data) {
+        transfer = control
+        defer { transfer = nil }
+        var packet = try request(3, 102) {
+            $0.string(entry.path)
+            $0.u32(1)
+            $0.u32(0)
+        }
+        let handle = try packet.blob()
+        defer { release(handle) }
+        var attributes = try request(8, 105) { $0.raw(handle) }
+        let info = try attributes.attrs(entry.path)
+        guard info.kind == .file, info.size > 0 else { throw SFTPError.invalid }
+        entry.size = info.size
+        entry.date = info.date ?? entry.date
+        let count = FileScanner.sampleSize
+        if info.size <= Int64(2 * count) {
+            return (try block(handle, at: 0, count: Int(info.size), control: control), Data())
+        }
+        let tailStart = info.size - Int64(count)
+        let first = try queueRead(handle, at: 0, count: count)
+        let last = try queueRead(handle, at: tailStart, count: count)
+        let head = try block(handle, at: 0, count: count, control: control, initial: first)
+        let tail = try block(handle, at: tailStart, count: count, control: control, initial: last)
+        return (head, tail)
+    }
+
+    private func queueRead(_ handle: Data, at offset: Int64, count: Int) throws -> UInt32 {
+        try issue(5) {
+            $0.raw(handle)
+            $0.u64(UInt64(offset))
+            $0.u32(UInt32(count))
+        }
+    }
+
+    private func block(
+        _ handle: Data, at offset: Int64, count: Int, control: TransferControl, initial: UInt32? = nil
+    ) throws -> Data {
+        var data = Data()
+        var pendingID = initial
+        while data.count < count {
+            try control.wait()
+            let id = try pendingID ?? queueRead(handle, at: offset + Int64(data.count), count: count - data.count)
+            pendingID = nil
+            var reply = try response(id, 103)
+            let bytes = try reply.blob()
+            guard !bytes.isEmpty, bytes.count <= count - data.count else { throw SFTPError.invalid }
+            data.append(bytes)
+        }
+        return data
+    }
+
+    /// The same handle is used for probing and streaming, even if the name
+    /// starts referring to a new file while the log is being rotated.
+    func readRange(
+        _ remote: String, from origin: Int64, until limit: Int64, control: TransferControl,
+        ordered: FileStampReader?, planned: (Int64, Int64) throws -> Void, sink: @escaping (Data) throws -> Void
+    ) throws {
+        var offset = origin, size = limit
         guard offset >= 0, size >= offset else { throw SFTPError.invalid }
         transfer = control
         defer { transfer = nil }
@@ -363,27 +446,34 @@ final class SFTP: RemoteFS {
             $0.u32(0)
         }
         let h = try packet.blob()
-        let file: FileHandle
-        do { file = try TransferFile.destination(local, offset: offset) } catch {
-            release(h)
-            throw error
+        control.reset(origin)
+        var overhead: Int64 = 0
+        if let ordered, origin == 0, limit >= FileStampReader.orderedLogMin {
+            do {
+                let choice = try ordered.orderedRange(size: limit) { at, count in
+                    let data = try self.block(h, at: at, count: count, control: control)
+                    overhead += Int64(data.count)
+                    try control.report(overhead)
+                    return data
+                }
+                offset = choice.range.lowerBound
+                size = choice.range.upperBound
+                try planned(size - offset, choice.probed)
+            } catch {
+                release(h)
+                throw error
+            }
         }
-        defer { try? file.close() }
-        try file.seek(toOffset: UInt64(offset))
         var next = offset
         var position = offset
         var queue = [(UInt32, Int)]()
-        control.reset(offset)
+        var sinkError: Error?
         do {
             while position < size {
                 try control.wait()
                 while next < size && queue.count < maxPending {
                     let count = min(chunk, Int(size - next))
-                    let id = try issue(5) {
-                        $0.raw(h)
-                        $0.u64(UInt64(next))
-                        $0.u32(UInt32(count))
-                    }
+                    let id = try queueRead(h, at: next, count: count)
                     next += Int64(count)
                     queue.append((id, count))
                 }
@@ -392,7 +482,15 @@ final class SFTP: RemoteFS {
                 var reply = try response(id, 103)
                 let part = try reply.blob()
                 guard !part.isEmpty, part.count <= n else { throw SFTPError.invalid }
-                try file.write(contentsOf: part)
+                do { try sink(part) } catch {
+                    // A text extractor may reject a binary input. Only drain
+                    // already-issued requests and release this handle so the
+                    // following file can keep using the same SFTP channel.
+                    try control.wait()
+                    for (pendingID, _) in queue { _ = try response(pendingID, 103) }
+                    sinkError = error
+                    break
+                }
                 position += Int64(part.count)
                 if part.count < n {
                     let left = n - part.count
@@ -403,14 +501,14 @@ final class SFTP: RemoteFS {
                     }
                     queue.insert((extra, left), at: 0)
                 }
-                try control.report(position)
+                try control.report(position - offset + origin + overhead)
             }
             try request(4) { $0.raw(h) }
-            try file.synchronize()
-            try control.report(position, force: true)
+            try control.report(position - offset + origin + overhead, force: true)
         } catch {
             close()
             throw error
         }
+        if let sinkError { throw sinkError }
     }
 }

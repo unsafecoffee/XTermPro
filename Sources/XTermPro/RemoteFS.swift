@@ -58,9 +58,23 @@ protocol RemoteFS: AnyObject {
     func permissions(_ path: String, mode: UInt32?, uid: UInt32?, gid: UInt32?) throws
     func send(_ local: URL, to remote: String, offset: Int64, control: TransferControl) throws
     func receive(_ remote: String, to local: URL, size: Int64, offset: Int64, control: TransferControl) throws
+    func read(
+        _ remote: String, from offset: Int64, until end: Int64, control: TransferControl,
+        sink: @escaping (Data) throws -> Void) throws
+    func filterList(_ path: String, control: TransferControl) throws -> [FileEntry]
     func close()
 }
 extension RemoteFS {
+    func filterList(_ path: String, control: TransferControl) throws -> [FileEntry] {
+        try control.wait()
+        return try list(path)
+    }
+    func read(
+        _ remote: String, from offset: Int64, until end: Int64, control: TransferControl,
+        sink: @escaping (Data) throws -> Void
+    ) throws {
+        throw Failure(L("当前协议无法读取文件片段", "Range reads are unavailable"))
+    }
     func walk(_ top: FileEntry, recursive: Bool = true, limit: Int = 20000, cancel: () -> Bool = { false }) throws
         -> [FileEntry]
     {

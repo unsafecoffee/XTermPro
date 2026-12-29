@@ -3,13 +3,18 @@ import SwiftUI
 
 final class Browser: ObservableObject {
     unowned let desk: Desk
+    @Published var advanced: FileFilterModel?
+    func closeFilter() {
+        advanced?.invalidate()
+        if advanced != nil { advanced = nil }
+    }
     @Published var local = FileManager.default.homeDirectoryForCurrentUser
     @Published var localItems: [FileEntry] = []
     @Published var localPick = Set<String>()
     @Published var path = ""
     @Published var remoteItems: [FileEntry] = []
     @Published var remotePick = Set<String>()
-    @Published var hidden = false
+    @Published var hidden = false { didSet { if hidden != oldValue { advanced?.invalidate() } } }
     @Published var query = ""
     @Published var localQuery = ""
     @Published var busy = false
@@ -33,7 +38,7 @@ final class Browser: ObservableObject {
     var session: Session? { desk.active }
     var endpoint: RemoteSite? { session?.site }
     var bookmarks: [String] { desk.library.bookmarks[session?.host?.id.uuidString ?? ""] ?? [] }
-    var selection: [FileEntry] { remoteItems.filter { remotePick.contains($0.path) } }
+    var selection: [FileEntry] { remotePick.isEmpty ? [] : remoteItems.filter { remotePick.contains($0.path) } }
     var localFiles: [URL] { localItems.filter { localPick.contains($0.path) }.map { URL(fileURLWithPath: $0.path) } }
     init(desk: Desk) {
         self.desk = desk
@@ -45,6 +50,7 @@ final class Browser: ObservableObject {
         #endif
     }
     func unbind() {
+        closeFilter()
         serial = UUID()
         bound = nil
         refreshRemoteOnFinish = false
@@ -148,6 +154,7 @@ final class Browser: ObservableObject {
             problem = L("请输入远端绝对路径", "Please enter an absolute remote path")
             return
         }
+        advanced?.invalidate()
         let job = UUID()
         serial = job
         busy = true

@@ -2827,9 +2827,10 @@ extension TerminalView {
      */
     public func resize (cols: Int, rows: Int)
     {
+        // Font zoom also uses this path. A resize must not send a soft reset:
+        // pagers still expect the cursor-key mode they selected before SIGWINCH.
         terminal.resize (cols: cols, rows: rows)
         sizeChanged (source: terminal)
-        terminal.softReset()
     }
 
     /**
