@@ -1,0 +1,185 @@
+/* One non-scrolling header shared by the column sort controls and selection.
+   Small panes retain all three sort keys through the dropdown. */
+.remote-side {
+  --size-width: 72px;
+  --date-width: 134px;
+  --tools-width: 52px;
+}
+.directory-bar.file-actions {
+  padding: 3px 16px 3px 12px;
+  gap: 8px;
+  background: var(--soft);
+  margin: 0;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  min-height: 36px;
+}
+.directory-bar button {
+  background: transparent;
+  color: var(--muted);
+  border-radius: 4px;
+  gap: 5px;
+}
+.directory-bar button svg { width: 15px; height: 15px; }
+.directory-bar button[data-column] {
+  justify-content: flex-start;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+.directory-bar [data-column][aria-pressed='false'] svg { display: none; }
+.directory-bar [data-column][aria-pressed='true'] { color: var(--text); }
+.directory-bar [data-column] svg { width: 12px; height: 12px; color: var(--accent); }
+.directory-bar [data-column='name'] { margin-left: 3px; }
+.directory-bar [data-column='size'] { width: var(--size-width); }
+.directory-bar [data-column='modified'] { width: var(--date-width); }
+.directory-bar [data-action='namesOnly'] { width: var(--tools-width); }
+.directory-bar [data-action='namesOnly'][aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--selected);
+}
+.directory-bar [name='order'], .directory-bar [data-action='order'],
+.directory-bar button:disabled { display: none; }
+.remote-side.names-only .directory-bar [data-column] { display: none; }
+.remote-side.names-only .directory-bar :is([name='order'], [data-action='order']) { display: inline-flex; }
+.remote-side > .remote-grid {
+  border-radius: 0 0 8px 8px;
+  scrollbar-gutter: stable;
+}
+#entries .file-row {
+  grid-template-columns: minmax(0, 1fr) var(--size-width) var(--date-width) var(--tools-width);
+  padding-right: 8px;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+#entries .file-row > [data-action='open'] {
+  background: transparent;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+#entries .file-date, #entries .file-size {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#entries .row-tools { gap: 1px; justify-content: end; }
+#entries .row-tools button { width: 25px; min-height: 25px; }
+#entries .row-tools svg { width: 15px; height: 15px; }
+#entries .row-tools button:hover { background: var(--button); color: var(--accent); }
+.file-name { white-space: pre; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.file-name.split-name { display: inline-flex; flex: 1 1 auto; }
+.file-name.split-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.file-name bdi { overflow: hidden; display: flex; justify-content: end; flex: none; max-width: 58%; }
+@media (hover: hover) and (pointer: fine) {
+  #entries .file-row:not(:hover, :focus-within) .row-tools,
+  .local-entries .local-row:not(:hover, :focus-within) [data-action='push'],
+  .filter-entries .file-row:not(:hover, :focus-within) [data-action='saveHit'] {
+    opacity: 0;
+  }
+}
+@container (max-width: 600px) {
+  .remote-side .directory-bar { padding-inline: 9px; gap: 4px; }
+  .directory-bar [data-column], #entries .file-date { display: none; }
+  .directory-bar :is([name='order'], [data-action='order']) { display: inline-flex; }
+  #entries .file-row { grid-template-columns: minmax(0, 1fr) 64px var(--tools-width); }
+  .directory-bar [data-action='namesOnly'] { width: 28px; }
+}
+/* A folder has no byte size. In a narrow split pane, use its empty cell
+   for the name while retaining the size column for regular files. */
+@container (460px < width <= 600px) {
+  .remote-side:not(.names-only) #entries .folder-entry > [data-action='open'] {
+    grid-column: span 2;
+  }
+  #entries .folder-entry .file-size { display: none; }
+}
+@container (max-width: 460px) {
+  .remote-side .directory-bar { flex-wrap: wrap; padding-inline: 5px; gap: 2px; }
+  .directory-bar [data-action='filterFiles'] span, #entries .file-size { display: none; }
+  #entries .file-row { grid-template-columns: minmax(0, 1fr) var(--tools-width); }
+  .remote-side .directory-bar select { width: 74px; }
+}
+.names-only #entries {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+}
+.names-only #entries .file-row { grid-template-columns: minmax(0, 1fr) var(--tools-width); }
+.names-only #entries :is(.file-size, .file-date) { display: none; }
+.names-only #entries .empty-folder { grid-column: 1/-1; }
+/* On a mouse-driven desktop the folder/file icon doubles as the selection
+   affordance. Reserve the same space on hover and while using the keyboard. */
+@media (hover: hover) and (pointer: fine) {
+  #entries:not(.has-selection) .file-row:not(:hover, :focus-within) .select-file {
+    opacity: 0;
+  }
+  .names-only #entries .file-row {
+    grid-template-columns: minmax(0, 1fr) 25px;
+    gap: 0;
+    padding-inline: 6px 1px;
+  }
+  .names-only #entries .file-row > [data-action='open'] { gap: 5px; }
+  .names-only #entries .select-file { left: 7px; }
+  .names-only #entries.has-selection [data-action='open'] svg,
+  .names-only #entries .file-row:is(:hover, :focus-within) [data-action='open'] svg {
+    visibility: hidden;
+  }
+  .names-only #entries .row-tools [data-action='download'] { display: none; }
+  .names-only #entries .folder-entry [data-action='open'] { color: var(--accent); }
+}
+:root[data-density='compact'] #transfer {
+  padding: 10px 14px 9px;
+  .remote-side { --size-width: 68px; --date-width: 128px; }
+  .page-head { gap: 7px; min-height: 30px; margin-bottom: 8px; }
+  .target-list { flex: 2; max-width: 320px; font-variant-numeric: tabular-nums; }
+  @media (max-width: 990px) {
+    .page-head { gap: 4px; }
+    .page-head button:not(.primary) { padding-inline: 5px; }
+  }
+  .path-bar { margin-bottom: 7px; min-height: 30px; gap: 4px; }
+  #localBrowser .path-bar { min-height: 30px; }
+  .remote-side #path { flex: 1 1 90px; }
+  @container (min-width: 270px) {
+    .remote-side .path-bar { flex-wrap: nowrap; }
+  }
+  #path { height: 30px; padding: 4px 9px; font-size: 13px; }
+  .path-bar button { width: 26px; min-height: 26px; }
+  .file-browser { gap: 8px; }
+  .file-actions button, .file-actions select { height: 26px; }
+  .file-actions { margin: 0 0 4px; }
+  .directory-bar { margin: 0; min-height: 32px; padding-block: 2px; }
+  .file-browser .file-row > button, .local-row > button { min-height: 25px; }
+  .file-row > button svg, .local-row > button svg { width: 15px; height: 15px; }
+  #entries .file-row, .local-entries .local-row {
+    padding-block: 0;
+    height: 28px;
+    min-height: 28px;
+    contain-intrinsic-size: auto 28px;
+    border-bottom: none;
+  }
+  #entries .file-row > button { font-size: 12px; }
+  #entries .file-row > button:focus-visible { outline-offset: 0; }
+  .local-grid .file-head { display: none; }
+  #localBrowser .file-actions {
+    background: var(--soft);
+    border: 1px solid var(--line);
+    border-bottom: 0;
+    border-radius: 8px 8px 0 0;
+    padding-block: 2px;
+    margin: 0;
+  }
+  .local-grid { border-radius: 0 0 8px 8px; }
+  #localBrowser .file-actions button:disabled { display: none; }
+  .local-entries .local-row { gap: 6px; }
+  .local-row button.icon { width: 24px; }
+  .transfer-status { padding-top: 6px; }
+  .transfer-status select { height: 28px; padding-block: 3px; }
+  #jobs { margin-top: 6px; max-height: min(20vh, 136px); }
+  .job { padding-block: 4px; }
+  .job small { line-height: 15px; }
+  .file-browser:not(.dual) .remote-side .path-bar { gap: 6px; }
+}

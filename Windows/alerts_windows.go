@@ -45,10 +45,8 @@ func (a *alertIcon) show(msg string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	user := windows.NewLazySystemDLL("user32.dll")
-	name, _ := windows.UTF16PtrFromString("XTermProDesktop")
-	w, _, _ := user.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(name)), 0)
-	var pid uint32
-	if _, err := windows.GetWindowThreadProcessId(windows.HWND(w), &pid); w == 0 || err != nil || pid != windows.GetCurrentProcessId() {
+	w := mainHandle()
+	if w == 0 {
 		return errors.New("未找到通知窗口")
 	}
 	icon, _, _ := user.NewProc("LoadIconW").Call(0, 32515)

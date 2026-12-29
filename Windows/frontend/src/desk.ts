@@ -12,7 +12,6 @@ type Hooks = {
   duplicate: (tab: Tab, side?: Side) => void
   add: () => void
   changed: () => void
-  sidebar: () => void
   settings: () => void
   editor: () => void
 }
@@ -198,9 +197,8 @@ export class Desk {
     const el = document.createElement('div')
     el.className = 'pane'
     el.dataset.pane = p.id
-    const left = this.layout.panes[0] === p || this.layout.zoom === p.id
     const multi = this.layout.panes.length > 1
-    el.innerHTML = `<div class="tab-strip">${left ? tool('sidebar', 'side', '显示或隐藏会话栏') : ''}
+    el.innerHTML = `<div class="tab-strip">
       <div class="tab-list" role="tablist">${p.tabs
         .map((id) => {
           const tab = this.tabs.get(id)!
@@ -217,8 +215,6 @@ export class Desk {
         e.preventDefault()
       }
     }
-    const sidebar = $('[data-action=sidebar]', el)
-    if (sidebar) sidebar.onclick = this.hooks.sidebar
     $('[data-action=new]', el).onclick = () => {
       this.select(p.current, false)
       this.hooks.add()

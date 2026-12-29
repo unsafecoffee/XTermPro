@@ -64,3 +64,14 @@ func shellCommand(name string) (string, []string, error) {
 		return filepath.Join(root, "WindowsPowerShell", "v1.0", "powershell.exe"), []string{"-NoLogo"}, nil
 	}
 }
+
+func publishSelection(root *os.Root, dir, tmp, dst string, original os.FileInfo) error {
+	st, e := os.Lstat(dir)
+	if e != nil || !os.SameFile(original, st) {
+		return stalePath
+	}
+	if e = ensureSubdir(root, filepath.ToSlash(filepath.Dir(dst))); e != nil {
+		return e
+	}
+	return installDownload(filepath.Join(dir, tmp), filepath.Join(dir, dst))
+}

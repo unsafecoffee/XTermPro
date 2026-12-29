@@ -55,6 +55,7 @@ type API = {
   exitAfterRestore: () => void
   data: () => Snapshot
   version: string
+  bundledVersion: string
   custom: () => string
   updated: (s: Settings, custom: string) => void
   reload: () => Promise<void>
@@ -122,12 +123,15 @@ export class Preferences {
   }
   private theme(v: Settings['theme']) {
     this.draft.theme = v
-    background(this.draft, this.custom)
+    background({ ...this.draft, density: this.api.data().settings.density }, this.custom)
     this.render()
   }
   private render() {
     const pane = $('.settings-pane', this.el)
     const s = this.draft
+    // Limit previews to the settings panel. An unsaved change must not
+    // resize the PTYs behind it (especially full-screen remote programs).
+    this.el.dataset.density = s.density || 'compact'
     $$('.settings-nav button', this.el).forEach((b, i) => b.classList.toggle('chosen', this.index === i))
     $('.settings-body h2', this.el).textContent = groups[this.index][0]
     $('[data-action=mode]', this.el).innerHTML = icon(s.theme === 'dark' ? 'sun' : 'moon')
@@ -141,6 +145,12 @@ export class Preferences {
               '界面主题',
               `<div class="segmented">${action('dark', 'moon', '深色', s.theme === 'dark' ? 'chosen' : '')}${action('light', 'sun', '浅色', s.theme === 'light' ? 'chosen' : '')}</div>`,
             ) +
+              setting(
+                '界面大小',
+                `<div class="segmented" role="group" aria-label="界面大小">
+                  <button data-layout-size="compact">紧凑</button><button data-layout-size="standard">标准</button>
+                </div>`,
+              ) +
               setting(
                 '默认本地终端',
                 `<select name="shell">${['powershell', 'cmd', 'pwsh'].map((v) => `<option value="${v}" ${selected(v === s.shell)}>${shellName(v)}</option>`).join('')}</select>`,
@@ -164,6 +174,21 @@ export class Preferences {
           ) + card('背景图片', setting('终端背景', action('gallery', 'paint', '选择背景', 'secondary')))
         $('[data-action=dark]', pane).onclick = () => this.theme('dark')
         $('[data-action=light]', pane).onclick = () => this.theme('light')
+        const densityButtons = $$('[data-layout-size]', pane)
+        const previewSize = () => {
+          this.el.dataset.density = s.density || 'compact'
+          for (const button of densityButtons) {
+            const active = button.dataset.layoutSize === this.el.dataset.density
+            button.classList.toggle('chosen', active)
+            button.setAttribute('aria-pressed', String(active))
+          }
+        }
+        for (const button of densityButtons)
+          button.onclick = () => {
+            s.density = button.dataset.layoutSize === 'standard' ? 'standard' : 'compact'
+            previewSize()
+          }
+        previewSize()
         $('[data-action=gallery]', pane).onclick = () => {
           this.index = 2
           this.render()
@@ -185,7 +210,10 @@ export class Preferences {
                 `<select name="cursor"><option value="block">方块</option><option value="bar" ${selected(s.cursor === 'bar')}>竖线</option><option value="underline" ${selected(s.cursor === 'underline')}>下划线</option></select>`,
               ) +
               toggle('blink', '光标闪烁', !!s.blink) +
-              setting('终端字号', range('size', 9, 40, s.size, ' px')) +
+              setting(
+                '终端字号',
+                `<div class="font-size-setting">${action('resetFontSize', 'reset', '默认 13 px', 'link')}${range('size', 9, 40, s.size, ' px')}</div>`,
+              ) +
               setting(
                 '保留滚动行数',
                 `<select name="history">${[1000, 3000, 5000, 10000, 20000, 50000].map((n) => `<option ${selected(n === s.history)}>${n}</option>`).join('')}</select>`,
@@ -207,6 +235,11 @@ export class Preferences {
           ${note('关键词区分大小写。正则支持 (?i) 忽略大小写。字体需要已安装，缺失时使用默认字体。')}</div>`,
           ),
         )
+        $('[data-action=resetFontSize]', pane).onclick = () => {
+          const input = $<HTMLInputElement>('[name=size]', pane)
+          input.value = '13'
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+        }
         bindPatterns(pane, s)
         break
       case 2:
@@ -449,28 +482,34 @@ export class Preferences {
       case 7:
         pane.innerHTML =
           `<div class="card about"><img src="/icon.png" alt=""><div><h1>XTerm Pro</h1><p>${esc(this.api.version)}　·　Windows</p></div></div>` +
-          card(
-            '应用更新',
-            `<div class="update-summary">${icon('refresh')}<div><strong data-update-message>查询 Windows 新版本</strong><small data-update-meta></small></div>${action('checkUpdate', 'refresh', '检查更新', 'primary')}</div><div data-package></div>` +
-              setting(
-                '更新渠道',
-                options(
-                  'updateTrack',
-                  [
-                    ['preview', '正式版和预览版'],
-                    ['stable', '仅正式版'],
-                  ],
-                  s.updateTrack || 'preview',
-                ),
-              ) +
-              toggle(
-                'checkDaily',
-                '每天自动检查更新',
-                s.checkDaily,
-                '每 24 小时查询一次 GitHub，只提醒，不自动下载或安装。',
-              ) +
-              note('升级只替换应用。下载并校验后自动创建本机恢复点，可在「备份与恢复」中查看。'),
-          ) +
+          (this.api.bundledVersion
+            ? card(
+                '完整绿色版',
+                setting('内置 WebView2', '<code>' + esc(this.api.bundledVersion) + '</code>') +
+                  note('解压即可使用，无需安装运行库。此版本不联网检查更新。升级时请先退出，解压新包，再将原 Data 文件夹复制到新程序旁。'),
+              )
+            : card(
+                '应用更新',
+                `<div class="update-summary">${icon('refresh')}<div><strong data-update-message>查询 Windows 新版本</strong><small data-update-meta></small></div>${action('checkUpdate', 'refresh', '检查更新', 'primary')}</div><div data-package></div>` +
+                  setting(
+                    '更新渠道',
+                    options(
+                      'updateTrack',
+                      [
+                        ['preview', '正式版和预览版'],
+                        ['stable', '仅正式版'],
+                      ],
+                      s.updateTrack || 'preview',
+                    ),
+                  ) +
+                  toggle(
+                    'checkDaily',
+                    '每天自动检查更新',
+                    s.checkDaily,
+                    '每 24 小时查询一次 GitHub，只提醒，不自动下载或安装。',
+                  ) +
+                  note('升级只替换应用。下载并校验后自动创建本机恢复点，可在「备份与恢复」中查看。'),
+              )) +
           card(
             '运行环境',
             setting('运行库、密码保存和终端中文输出', action('check', 'monitor', '开始自检', 'secondary')) +
@@ -481,13 +520,15 @@ export class Preferences {
           ) +
           card(
             '本机资料',
-            '<p>安装包与个人资料分开存放。需要换机时，可在「备份与恢复」中创建加密备份。</p><code>%LOCALAPPDATA%\\XTerm Pro</code>',
+            this.api.bundledVersion
+              ? '<p>会话、设置和日志保存在程序旁的 Data 文件夹中。请勿将使用过的目录发给他人。更换电脑或账号时，请在「备份与恢复」中创建加密备份。</p><code>.\\Data</code>'
+              : '<p>安装包与个人资料分开存放。需要换机时，可在「备份与恢复」中创建加密备份。</p><code>%LOCALAPPDATA%\\XTerm Pro</code>',
           ) +
           card(
             '项目与许可',
             '<p>© 2026 unsafecoffee　·　MITNC-1.0</p><p>本版本使用 xterm.js、Wails、Go SSH、SFTP 和 FTP 等组件。完整声明随软件提供。</p>',
           )
-        updatePanel(pane, this.api.flush)
+        if (!this.api.bundledVersion) updatePanel(pane, this.api.flush)
         const check = $<HTMLButtonElement>('[data-action=check]', pane)
         const report = $('[data-report]', pane)
         const copy = $<HTMLButtonElement>('[data-action=copyReport]', pane)

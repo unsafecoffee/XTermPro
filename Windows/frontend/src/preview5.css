@@ -1,5 +1,5 @@
 #batchExec {
-  font-size: 13px;
+  font-size: var(--label-size);
   min-height: 35px;
   flex: none;
 }
@@ -38,7 +38,7 @@
 .run-shell input,
 .run-shell select {
   min-height: 30px;
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .run-choices,
 .run-targets,
@@ -58,7 +58,7 @@
   display: flex;
   gap: 9px;
   align-items: center;
-  font-size: 14px;
+  font-size: var(--item-size);
   padding: 10px;
   cursor: pointer;
   border-bottom: 1px solid var(--line);
@@ -95,7 +95,7 @@
   width: 67px;
 }
 .run-shell .p5-row {
-  font-size: 13px;
+  font-size: var(--label-size);
   flex: none;
 }
 #runText,
@@ -130,7 +130,7 @@
 }
 .run-targets {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--label-size);
   line-height: 1.65;
 }
 .run-item {
@@ -138,7 +138,7 @@
   display: grid;
   grid-template-columns: 1fr 64px 91px 80px;
   text-align: left;
-  font-size: 13px;
+  font-size: var(--label-size);
   border-radius: 0;
   padding: 8px 12px;
   color: var(--muted);
@@ -178,7 +178,7 @@
 #xSummary {
   margin-left: auto;
   color: var(--accent);
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 #xInventory {
   border: 1px solid var(--line);
@@ -192,7 +192,7 @@
 #xInventory label {
   display: grid;
   grid-template-columns: 18px 1fr 1.3fr 125px;
-  font-size: 13px;
+  font-size: var(--label-size);
   align-items: center;
   gap: 10px;
   padding: 9px 12px;
@@ -240,7 +240,7 @@
   gap: 8px;
 }
 .aux-bar {
-  height: 42px;
+  height: var(--tab-height);
   background: var(--bar);
   padding-right: 10px;
   border-bottom: 1px solid var(--line);
@@ -408,7 +408,7 @@ body.aux #sessionView {
 }
 .doc-path button {
   flex: none;
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .doc-tabs {
   overflow: auto;
@@ -420,7 +420,7 @@ body.aux #sessionView {
   min-width: 95px;
   max-width: 220px;
   flex: none;
-  font-size: 13px;
+  font-size: var(--label-size);
   gap: 7px;
   color: var(--muted);
   border-radius: 6px;
@@ -513,7 +513,7 @@ body.aux #sessionView {
   border-radius: 7px;
 }
 .resource-list h3 {
-  font-size: 14px;
+  font-size: var(--item-size);
   margin: 18px 0 8px;
 }
 .resource-list h3 em {
@@ -525,7 +525,7 @@ body.aux #sessionView {
 .resource-list table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--label-size);
   font-variant-numeric: tabular-nums;
 }
 .resource-list th,

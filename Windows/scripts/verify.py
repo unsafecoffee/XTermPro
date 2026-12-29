@@ -44,7 +44,8 @@ for arch, code in (('x64',0x8664),('arm64',0xaa64)):
         assert version in z.read('XTerm Pro/README.txt').decode('utf-8-sig')
         app=z.read('XTerm Pro/XTerm Pro.exe')
         for signal in (b'XTermProTerminalView', b'--terminal-window', b'runSelected', b'windowOpen',
-                       b'pickX', b'windowInit', b'editOutside', b'saveRun'):
+                       b'pickX', b'windowInit', b'editOutside', b'saveRun',
+                       b'filterFiles', b'transferFiltered', b'FileGroupDescriptorW'):
             assert signal in app,signal
         assert version.encode('utf-16le') in app
         assert version.encode('utf-16le') in installer.read_bytes()

@@ -1,7 +1,7 @@
 import { Terminal } from '@xterm/xterm'
 import { call, bytes, errText } from './api.ts'
 import { $, esc, action, tool, icon, modal, attempt, confirmBox } from './ui.ts'
-import { termTheme } from './terminal.ts'
+import { terminalFont, termTheme } from './terminal.ts'
 
 type Clip = { id: string; server: string; started: number; size: number; hit?: number }
 type Recorded = { ms: number; cols: number; rows: number; data: string }
@@ -52,7 +52,7 @@ async function playback(clip: Clip, hasSearch: boolean) {
             scrollback: 5000,
             cols: frames[0].cols,
             rows: frames[0].rows,
-            fontFamily: 'Cascadia Mono, Consolas, monospace',
+            fontFamily: terminalFont,
             fontSize: 13,
             theme: { ...termTheme(false), background: '#0d1826' },
             linkHandler: { activate: () => {} },

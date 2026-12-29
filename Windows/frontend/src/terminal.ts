@@ -40,7 +40,7 @@ type Hooks = {
   mirror: (text: string) => void
   stopSync: () => void
 }
-const font = 'Cascadia Mono, Consolas, "SFMono-Regular", Menlo, "Microsoft YaHei UI", monospace'
+export const terminalFont = '"Cascadia Mono", Consolas, "SFMono-Regular", Menlo, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", monospace'
 
 export class Tab {
   alias = ''
@@ -128,7 +128,7 @@ export class Tab {
     const s = this.hooks.settings()
     const term = (this.term = new Terminal({
       allowTransparency: true,
-      fontFamily: fontFor(s, font),
+      fontFamily: fontFor(s, terminalFont),
       fontSize: s.size,
       lineHeight: (s.lineHeight || 112) / 100,
       scrollback: s.history,
@@ -219,8 +219,24 @@ export class Tab {
       },
       true,
     )
-    this.observer = new ResizeObserver(() => this.resize())
+    // A monitor change can leave the frame unchanged while xterm rounds
+    // its cells to a new physical pixel grid. Wait for the rendered screen,
+    // not a media-query callback that may run before xterm remeasures it.
+    // Ignore the screen notifications caused by our own ordinary fits.
+    let screenDpr = window.devicePixelRatio
+    this.observer = new ResizeObserver((entries) => {
+      let fit = false
+      for (const entry of entries) {
+        if (entry.target === this.frame) fit = true
+        else if (screenDpr !== window.devicePixelRatio) {
+          screenDpr = window.devicePixelRatio
+          fit = true
+        }
+      }
+      if (fit) this.resize()
+    })
     this.observer.observe(this.frame)
+    this.observer.observe($('.xterm-screen', this.frame))
   }
   private async selectMatch(pattern: string, e: MouseEvent) {
     const term = this.term!
@@ -249,7 +265,7 @@ export class Tab {
     if (this.term) {
       this.term.options.theme = termTheme(profileTheme(this.view, this.host, s))
       this.term.options.scrollback = s.history
-      this.term.options.fontFamily = fontFor(s, font)
+      this.term.options.fontFamily = fontFor(s, terminalFont)
       this.term.options.lineHeight = (s.lineHeight || 112) / 100
       this.term.options.cursorStyle = s.cursor || 'block'
       this.term.options.cursorBlink = !!s.blink

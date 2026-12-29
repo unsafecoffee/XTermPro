@@ -150,7 +150,9 @@ func (t *endpoint) ftpLogin(h Host) error {
 	stop := context.AfterFunc(t.ctx, tr.abort)
 	defer stop()
 	defer tr.abort()
-	opts := []ftp.DialOption{ftp.DialWithDialFunc(tr.dial), ftp.DialWithShutTimeout(5 * time.Second), ftp.DialWithTrustPasvIP(false)}
+	// Some MLSD servers silently report a symlink as the target file or
+	// directory. Prefer LIST so recursive operations can see the link itself.
+	opts := []ftp.DialOption{ftp.DialWithDisabledMLSD(true), ftp.DialWithDialFunc(tr.dial), ftp.DialWithShutTimeout(5 * time.Second), ftp.DialWithTrustPasvIP(false)}
 	if h.Protocol == "ftps" {
 		tr.tls = &tls.Config{ServerName: h.Host, RootCAs: t.broker.tlsRoots, MinVersion: tls.VersionTLS12, ClientSessionCache: tls.NewLRUClientSessionCache(8)}
 		opts = append(opts, ftp.DialWithExplicitTLS(tr.tls))
@@ -273,6 +275,12 @@ func (c fsClient) cwd() (string, error) {
 	return c.f.CurrentDir()
 }
 func (c fsClient) entries(dir string) ([]Entry, error) {
+	return c.listEntries(dir, 0)
+}
+
+// Filter scans sort only when requested in the result table. Bound the
+// projection even when the remote library returns a very large directory.
+func (c fsClient) listEntries(dir string, limit int) ([]Entry, error) {
 	result := []Entry{}
 	if c.s != nil {
 		list, err := c.s.ReadDir(dir)
@@ -280,10 +288,17 @@ func (c fsClient) entries(dir string) ([]Entry, error) {
 			return nil, err
 		}
 		for _, f := range list {
+			if limit > 0 && len(result) >= limit {
+				break
+			}
 			if !validComponent(f.Name()) {
 				continue
 			}
-			result = append(result, Entry{Mode: fmt.Sprintf("%03o", f.Mode().Perm()), Name: f.Name(), Dir: f.IsDir(), Link: !f.IsDir() && !f.Mode().IsRegular(), Size: f.Size(), Modified: f.ModTime().UnixMilli()})
+			item := Entry{Name: f.Name(), Dir: f.IsDir(), Link: !f.IsDir() && !f.Mode().IsRegular(), Size: f.Size(), Modified: f.ModTime().UnixMilli()}
+			if limit == 0 {
+				item.Mode = fmt.Sprintf("%03o", f.Mode().Perm())
+			}
+			result = append(result, item)
 		}
 	} else {
 		list, err := c.f.List(dir)
@@ -291,11 +306,17 @@ func (c fsClient) entries(dir string) ([]Entry, error) {
 			return nil, err
 		}
 		for _, f := range list {
+			if limit > 0 && len(result) >= limit {
+				break
+			}
 			if !validComponent(f.Name) {
 				continue
 			}
 			result = append(result, Entry{Name: f.Name, Dir: f.Type == ftp.EntryTypeFolder, Link: f.Type == ftp.EntryTypeLink, Size: int64(f.Size), Modified: f.Time.UnixMilli()})
 		}
+	}
+	if limit > 0 {
+		return result, nil
 	}
 	sort.Slice(result, func(i, j int) bool {
 		a, b := result[i], result[j]

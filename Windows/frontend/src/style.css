@@ -11,8 +11,8 @@
   --line: #293e53;
   --line-strong: #39536c;
   --text: #e4eef8;
-  --muted: #9db1c6;
-  --hint: #8197ad;
+  --muted: #adbed0;
+  --hint: #92a8bc;
   --accent: #89daff;
   --brand: #7cd5ff;
   --selected: #204663;
@@ -24,17 +24,39 @@
   --shadow: 0 14px 54px #02081160;
   --side: 236px;
   --title: 54px;
-  --mono: 'Cascadia Mono', Consolas, 'SFMono-Regular', Menlo, monospace;
-  font:
-    14px/1.45 'Segoe UI Variable',
-    'Segoe UI',
-    'Microsoft YaHei UI',
-    'PingFang SC',
-    sans-serif;
+  --tab-height: 41px;
+  --host-height: 34px;
+  --mono: 'Cascadia Mono', Consolas, 'SFMono-Regular', Menlo, 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', monospace;
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif;
   color: var(--text);
   background: var(--canvas);
   user-select: none;
   cursor: default;
+}
+/* Use real layout sizes so WebView2 still rasterizes at the screen DPI.
+   Settings can preview these values independently from the live terminals. */
+[data-density] {
+  --ui-size: 14px;
+  --label-size: 13px;
+  --item-size: 14px;
+  --section-size: 15px;
+  --heading-size: 20px;
+  font-size: var(--ui-size);
+  line-height: 1.4286;
+}
+[data-density='compact'] {
+  --ui-size: 12px;
+  --label-size: 12px;
+  --item-size: 13px;
+  --section-size: 14px;
+  --heading-size: 16px;
+  line-height: 1.5;
+}
+:root[data-density='compact'] {
+  --side: 192px;
+  --title: 36px;
+  --tab-height: 27px;
+  --host-height: 26px;
 }
 :root[data-theme='light'] {
   color-scheme: light;
@@ -48,8 +70,8 @@
   --line: #d5e1ec;
   --line-strong: #bfd4e5;
   --text: #163048;
-  --muted: #526d85;
-  --hint: #687f94;
+  --muted: #496379;
+  --hint: #556e84;
   --accent: #0876b2;
   --brand: #167eb8;
   --selected: #d2eafa;
@@ -261,10 +283,12 @@ strong {
   font-weight: 600;
 }
 h2 {
-  font-size: 20px;
+  font-size: var(--heading-size);
+  line-height: 1.4;
 }
 h3 {
-  font-size: 15px;
+  font-size: var(--section-size);
+  line-height: 1.4;
 }
 small {
   font-size: 12px;
@@ -343,6 +367,7 @@ em {
 }
 .title-space {
   flex: 1;
+  align-self: stretch;
   min-width: 16px;
 }
 #quick,
@@ -472,7 +497,7 @@ em {
   height: 36px;
   margin: 0 3px 13px;
   flex: none;
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .quicklinks {
   display: flex;
@@ -509,14 +534,14 @@ em {
   flex: 1;
   padding-right: 0;
 }
-.local-row,
+.local-shortcut,
 .tools,
 .list-title,
 .side-bottom {
   display: flex;
   align-items: center;
 }
-.local-row:hover {
+.local-shortcut:hover {
   background: var(--hover);
   border-radius: 7px;
 }
@@ -535,7 +560,7 @@ em {
   min-height: 27px;
 }
 #all {
-  font-size: 13px;
+  font-size: var(--label-size);
   font-weight: 500;
   padding: 0 7px;
 }
@@ -560,7 +585,7 @@ em {
   gap: 5px;
   margin-top: clamp(25px, 7vh, 74px);
   color: var(--hint);
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .empty-list > svg {
   height: 34px;
@@ -570,7 +595,7 @@ em {
   opacity: 0.62;
 }
 .empty-list button {
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .empty-list button svg {
   width: 14px;
@@ -582,11 +607,12 @@ em {
   gap: 10px;
   align-items: center;
   border-radius: 6px;
-  height: 34px;
+  height: var(--host-height);
+  min-height: var(--host-height);
   padding: 0 9px;
   cursor: pointer;
   white-space: nowrap;
-  font-size: 13.5px;
+  font-size: var(--ui-size);
 }
 .host > span,
 .group-title > span,
@@ -603,7 +629,7 @@ em {
 }
 .host {
   content-visibility: auto;
-  contain-intrinsic-size: auto 34px;
+  contain-intrinsic-size: auto var(--host-height);
 }
 .host > span {
   flex: 1;
@@ -690,7 +716,7 @@ em {
 #addSession {
   width: 100%;
   min-height: 37px;
-  font-size: 14px;
+  font-size: var(--ui-size);
 }
 .tools {
   width: 100%;
@@ -699,8 +725,12 @@ em {
   gap: 4px;
 }
 .tools button {
-  font-size: 13px;
+  font-size: var(--label-size);
   color: var(--muted);
+}
+@media (max-width: 1200px) {
+  .tools { gap: 2px; }
+  #credentials { padding-inline: 6px; }
 }
 main {
   flex: 1;
@@ -748,242 +778,146 @@ main {
   padding: 0 4px;
   color: var(--muted);
 }
-/* An uncluttered start page with the same artwork as the desktop collection. */
+/* Keep the start surface usable even on a small remote desktop. */
 .start-scroll {
-  overflow: auto;
-  flex: 1;
   display: flex;
-  padding: clamp(32px, 6.8vh, 88px) clamp(35px, 6vw, 112px);
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 24px;
 }
 .home {
-  width: min(100%, 940px);
-  margin: auto;
-  flex: none;
-}
-.hero {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  border-radius: 16px;
-  padding: clamp(34px, 4.25vw, 62px);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  min-height: clamp(222px, 33vh, 360px);
-  color: #f1f8ff;
-  background: #0b233e;
-  border: 1px solid #41658c85;
-}
-.hero:before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background:
-    linear-gradient(90deg, #091e39 1%, rgba(9, 32, 59, 0.94) 19%, rgba(9, 32, 59, 0.49) 50%, transparent 80%),
-    linear-gradient(0deg, #0b234442, transparent 50%),
-    url('/walls/train.jpg') center 62% / cover no-repeat;
-}
-.platform {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  font:
-    600 11px/1.4 'Segoe UI',
-    sans-serif;
-  letter-spacing: 1.6px;
-  color: #a7dfff;
-}
-.platform > i {
-  height: 13px;
-  width: 13px;
-  background:
-    linear-gradient(90deg, transparent 45%, #173654 45%, #173654 55%, transparent 55%),
-    linear-gradient(0deg, transparent 45%, #173654 45%, #173654 55%, transparent 55%), #99dbff;
-}
-.platform span {
-  font-size: 10px;
-  color: #c5eaff;
-  letter-spacing: 0.9px;
-  background: #78c2f21a;
-  border: 1px solid #addfff40;
-  border-radius: 4px;
-  padding: 2px 7px;
-  margin-left: 2px;
-}
-.hero h1 {
-  margin: 16px 0 30px;
-  font-size: clamp(26px, 2.65vw, 40px);
-  letter-spacing: -0.8px;
-  font-weight: 600;
-  line-height: 1.18;
-}
-.hero > div:last-child {
-  display: flex;
-  gap: 12px;
-}
-.hero button {
-  min-height: 40px;
-  padding: 0 18px;
-}
-.hero .primary {
-  background: #90ddff;
-  color: #092540;
-}
-.hero .glass {
-  color: #eef7ff;
-  background: #b2d6ff1a;
-  border: 1px solid #b7dcff45;
-}
-.hero .glass:hover {
-  background: #b2d6ff33;
-}
-.home-body {
+  --start-row: 37px;
   display: grid;
-  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
-  gap: clamp(40px, 6vw, 90px);
-  margin: 36px 8px 6px;
+  grid-template-columns: minmax(155px, 2fr) minmax(0, 3fr);
+  column-gap: clamp(30px, 6vw, 64px);
+  width: min(100%, 600px);
+  min-width: 0;
+  flex: none;
+  margin: auto;
+  font-size: var(--item-size);
 }
-.home-body h3 {
-  height: 35px;
+.home h2,
+.start-recent > div {
   display: flex;
   align-items: center;
-  font-size: 16px;
+  height: var(--start-row);
 }
-.start-actions > button {
-  width: calc(100% + 18px);
-  min-height: 66px;
-  margin-left: -9px;
+.home h2 {
+  font-size: var(--section-size);
+}
+.start-actions h2 { padding-left: 10px; }
+.home svg { width: 16px; height: 16px; }
+.start-actions > button,
+.start-recent > button {
+  width: 100%;
   justify-content: flex-start;
+  height: var(--start-row);
+  gap: 10px;
+  padding: 0 10px;
+  border-radius: 5px;
+}
+.start-actions > button.primary {
+  height: calc(var(--start-row) - 4px);
+  margin-block: 2px;
+  min-height: 0;
+}
+.start-actions > button:not(.primary) svg,
+.start-recent > button > svg:first-child {
+  color: var(--accent);
+}
+.start-recent > div,
+.start-keys > div,
+.home footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.start-recent > button {
+  height: calc(var(--start-row) * 1.25);
   text-align: left;
-  gap: 14px;
-  border-radius: 10px;
-  padding: 8px 10px;
+  margin-left: -8px;
+  padding-inline: 8px;
+  width: calc(100% + 8px);
 }
-.start-actions h3 {
-  margin-bottom: 6px;
-}
-.start-actions > button > span {
-  font-size: 14px;
+.start-recent > button span,
+.start-recent > button small {
   display: block;
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.start-actions > button small {
-  display: block;
-  margin-top: 2px;
-  font-size: 12.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.start-actions > button i {
-  height: 39px;
-  width: 39px;
-  flex-shrink: 0;
-  color: var(--accent);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  background: var(--soft);
-}
-.start-actions > button i svg {
-  width: 20px;
-  height: 20px;
-}
-.start-actions > button > svg {
-  margin-left: auto;
-  color: var(--hint);
-  width: 16px;
-}
+.start-recent > button > svg:last-child { color: var(--hint); width: 13px; }
 .start-keys > div {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+  height: var(--start-row);
   color: var(--muted);
-  font-size: 13px;
-  min-height: 39px;
-  gap: 7px;
+  font-size: var(--ui-size);
 }
-.start-keys > div:first-child {
-  margin-bottom: 6px;
-  min-height: 35px;
-  color: var(--text);
+.start-keys > div + div { border-top: 1px solid var(--line); }
+.start-keys > div > div { white-space: nowrap; }
+.start-keys kbd { padding: 1px 5px; min-width: 21px; margin-left: 3px; }
+.home footer {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 6px;
 }
-.start-keys > div + div {
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+.home .link { font-size: var(--ui-size); min-height: 27px; }
+.home .link svg { width: 14px; }
+@media (max-height: 510px) {
+  .home { --start-row: 33px; }
+  .home footer { margin-top: 9px; }
+  .start-scroll { padding-block: 8px; }
 }
-.start-keys > div:last-child {
-  border: none;
+
+/* The breakpoint for floating is owned by SessionSidebar, not a second
+   independent CSS media query. Docking must never squeeze the working area. */
+#toggleSidebar {
+  color: var(--muted);
+  padding-inline: 9px;
+  border: 1px solid var(--line-strong);
 }
-.start-keys > div > div {
-  white-space: nowrap;
+#toggleSidebar[aria-expanded='true'] {
+  background: var(--selected);
+  border-color: var(--selected);
+  color: var(--accent);
 }
-.start-keys button {
-  font-size: 12px;
+#sidebar { max-width: min(36vw, 640px, calc(100vw - 641px)); }
+.floating-sidebar #sidebar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 7;
+  border-right: 1px solid var(--line-strong);
+  width: min(234px, 80vw);
+  max-width: none;
+  box-shadow: 8px 2px 20px #0003;
 }
-.start-keys button svg {
-  width: 16px;
-}
+.floating-sidebar #sideGrip { display: none; }
 @media (max-width: 1200px) {
-  :root {
-    --side: 213px;
-  }
-  #titlebar {
-    gap: 8px;
-  }
-  #nav button {
-    padding: 0 9px;
-  }
-  #quick {
-    flex: 1 1 330px;
-  }
-  .start-scroll {
-    padding: 36px;
-  }
-  .home-body {
-    gap: 36px;
-  }
+  :root { --side: 213px; }
+  #titlebar { gap: 8px; }
+  #nav button { padding: 0 9px; }
+  #quick { flex-basis: 330px; }
 }
 @media (max-width: 1080px) {
-  #nav button {
-    width: 35px;
-    padding: 0;
-  }
-  #nav span {
-    display: none;
-  }
-  .caption button {
-    width: 40px;
-  }
-  .hero {
-    padding: 32px;
-  }
-  .home-body {
-    gap: 32px;
-  }
+  #nav button { width: 35px; padding: 0; }
+  #nav span { display: none; }
+  .caption button { width: 40px; }
+  #quick { min-width: 0; }
 }
-@media (max-height: 700px) {
-  .start-scroll {
-    padding-top: 20px;
-    padding-bottom: 20px;
-  }
-  .hero {
-    min-height: 174px;
-    padding: 24px 31px;
-  }
-  .hero h1 {
-    margin: 12px 0 20px;
-  }
-  .home-body {
-    margin-top: 20px;
-  }
-  .start-actions > button {
-    min-height: 57px;
-  }
-  .start-keys > div {
-    min-height: 33px;
-  }
+@media (max-width: 850px) {
+  .brand b { display: none; }
+  #titlebar { padding-left: 8px; gap: 5px; }
+  .brand { padding: 0; }
+  #nav { gap: 1px; }
+  #nav button { width: 30px; }
+  .caption { margin: 0; }
+  .caption button { width: 35px; }
+  #quick { padding-left: 6px; gap: 2px; }
+  #titlebar #outTabs { margin: 0; padding-inline: 5px; gap: 3px; }
+}
+@media (max-width: 700px) {
+  #quick > svg { display: none; }
+  #titlebar .brand { display: none; }
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/unsafecoffee/XTermPro/windows/internal/core"
+	"github.com/unsafecoffee/XTermPro/windows/internal/fixed"
 	"github.com/wailsapp/go-webview2/webviewloader"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -156,11 +157,17 @@ func main() {
 	}
 }
 func start() error {
-	base, err := os.UserCacheDir()
+	paths, err := localLayout()
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(base, "XTerm Pro")
+	if ok, err := paths.prepareRuntime(true); !ok || err != nil {
+		return err
+	}
+	if err := paths.prepareData(); err != nil {
+		return err
+	}
+	dir := paths.data
 	store, err := core.OpenStore(dir, core.DPAPI{})
 	if err != nil {
 		return err
@@ -175,55 +182,60 @@ func start() error {
 		warning = "未能自动创建升级恢复点，原资料已保留 · " + e.Error()
 	}
 	broker := core.NewBroker(store)
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	u := newUpdater(store, !strings.EqualFold(filepath.Clean(self), filepath.Join(base, "Programs", "XTerm Pro", "XTerm Pro.exe")))
-	u.approve = func(version string) bool {
-		return message(fmt.Sprintf("退出 XTerm Pro 并打开 %s 安装程序？\n将断开 %d 个活动会话，正在运行的任务和文件传输可能中断。\n安装包已与 GitHub 的 SHA-256 核对，预览版未使用代码签名。", version, broker.Count()), windows.MB_YESNO|windows.MB_DEFBUTTON2|windows.MB_ICONQUESTION)
-	}
-	u.quit = func() { go wr.Quit(ui.context()) }
-	u.reveal = func(file string) error {
-		root, err := windows.GetWindowsDirectory()
-		if err != nil {
-			return err
+	var u *updater
+	if paths.browser == "" {
+		u = newUpdater(store, paths.portable)
+		u.approve = func(version string) bool {
+			return message(fmt.Sprintf("退出 XTerm Pro 并打开 %s 安装程序？\n将断开 %d 个活动会话，正在运行的任务和文件传输可能中断。\n安装包已与 GitHub 的 SHA-256 核对，预览版未使用代码签名。", version, broker.Count()), windows.MB_YESNO|windows.MB_DEFBUTTON2|windows.MB_ICONQUESTION)
 		}
-		cmd := exec.Command(filepath.Join(root, "explorer.exe"), "/select,", file)
-		if err = cmd.Start(); err != nil {
-			return err
+		u.quit = func() { go wr.Quit(ui.context()) }
+		u.reveal = func(file string) error {
+			root, err := windows.GetWindowsDirectory()
+			if err != nil {
+				return err
+			}
+			cmd := exec.Command(filepath.Join(root, "explorer.exe"), "/select,", file)
+			if err = cmd.Start(); err != nil {
+				return err
+			}
+			return cmd.Process.Release()
 		}
-		return cmd.Process.Release()
 	}
 	alerts := &alertIcon{}
 	defer alerts.close()
 	desk := &Desktop{notify: alerts.show, engine: broker, ui: ui, checkEnvironment: checkEnvironment, updates: u, startupWarning: warning}
 	desk.windows.launch = launchWindow
 	desk.editors.launch = ui.openEditor
+	if paths.browser != "" {
+		desk.editors.tempBase = paths.data
+	}
 	defer desk.editors.shutdown()
 	desk.windows.cursor = mainDropPosition
 	messages := winopts.DefaultMessages()
+	messages.InvalidFixedWebview2 = fixed.Invalid
 	messages.DownloadPage = "XTerm Pro 需要 Microsoft Edge WebView2 Runtime。是否打开微软官方下载页？请安装最新版后重新打开 XTerm Pro。\n运行库基线 "
 	messages.MissingRequirements = "请安装或更新 WebView2 Runtime"
 	messages.FailedToInstall = "请先安装 Microsoft Edge WebView2 Runtime，再重新打开 XTerm Pro。"
 	messages.WebView2ProcessCrash = "WebView2 进程已退出，请重新打开应用。"
+	size, minimum, state := startupWindow(dir)
 	err = wails.Run(&options.App{
-		Title: title, Width: 1380, Height: 880, MinWidth: 920, MinHeight: 600, Frameless: true,
+		Title: title, Width: size.Width, Height: size.Height, MinWidth: minimum.Width, MinHeight: minimum.Height,
+		Frameless: true, WindowStartState: state,
 		BackgroundColour: options.NewRGB(13, 24, 38),
 		AssetServer:      &assetserver.Options{Assets: web},
 		OnStartup:        func(ctx context.Context) { ui.mu.Lock(); ui.ctx = ctx; ui.mu.Unlock() },
 		OnBeforeClose: func(context.Context) bool {
-			if u.pending.Load() {
-				return false
+			if u == nil || !u.pending.Load() {
+				if count := broker.Count(); count > 0 && store.Options().ConfirmClose &&
+					!message(fmt.Sprintf("退出并关闭 %d 个活动会话？\n正在运行的命令和文件传输将中断。", count), windows.MB_YESNO|windows.MB_ICONWARNING|windows.MB_DEFBUTTON2) {
+					return true
+				}
 			}
-			count := broker.Count()
-			if count == 0 || !store.Options().ConfirmClose {
-				return false
-			}
-			return !message(fmt.Sprintf("退出并关闭 %d 个活动会话？\n正在运行的命令和文件传输将中断。", count), windows.MB_YESNO|windows.MB_ICONWARNING|windows.MB_DEFBUTTON2)
+			rememberWindow(dir)
+			return false
 		},
 		OnShutdown: func(context.Context) { desk.windows.shutdown(); broker.Shutdown() },
-		SingleInstanceLock: &options.SingleInstanceLock{UniqueId: "cf519118-0456-4358-842e-9273a127e6ef", OnSecondInstanceLaunch: func(options.SecondInstanceData) {
+		SingleInstanceLock: &options.SingleInstanceLock{UniqueId: paths.instance, OnSecondInstanceLaunch: func(options.SecondInstanceData) {
 			if ctx := ui.context(); ctx != nil {
 				wr.WindowUnminimise(ctx)
 				wr.WindowShow(ctx)
@@ -231,9 +243,9 @@ func start() error {
 		}},
 		Bind:        []interface{}{desk},
 		DragAndDrop: &options.DragAndDrop{EnableFileDrop: true, DisableWebViewDrop: false},
-		Windows:     &winopts.Options{Messages: messages, WindowClassName: "XTermProDesktop", DisablePinchZoom: true, WebviewUserDataPath: filepath.Join(dir, "WebView2"), DLLSearchPaths: winopts.DLLSearchSystem32, ResizeDebounceMS: 16},
+		Windows:     &winopts.Options{Messages: messages, WindowClassName: desktopClass(), DisablePinchZoom: true, WebviewUserDataPath: paths.webData(), WebviewBrowserPath: paths.browser, DLLSearchPaths: winopts.DLLSearchSystem32, ResizeDebounceMS: 16},
 	})
-	if err != nil || !u.pending.Load() {
+	if err != nil || u == nil || !u.pending.Load() {
 		return err
 	}
 	file, e := u.verifiedPath()
@@ -268,11 +280,32 @@ func checkEnvironment() (string, bool) {
 			lines = append(lines, name+"  ·  通过")
 		}
 	}
-	version, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
-	if version == "" && err == nil {
-		err = fmt.Errorf("请安装 Microsoft Edge WebView2 Runtime")
+	var testRoot string
+	if bundledVersion != "" {
+		paths, err := localLayout()
+		if err != nil {
+			return "完整绿色版无法定位程序目录", true
+		}
+		testRoot = filepath.Dir(paths.data)
+		err = paths.inspectRuntime(true)
+		result("完整绿色版 · WebView2 "+bundledVersion+" 全包校验", err)
+		if err == nil {
+			if ready, e := paths.sandboxReady(); e != nil {
+				result("内置运行库目录权限", e)
+			} else if !ready {
+				lines = append(lines, "Windows 10 沙盒  ·  首次打开界面时需确认 Runtime 读取和执行权限，自检未改动权限")
+			} else {
+				lines = append(lines, "内置运行库目录  ·  无需额外授权")
+			}
+		}
+		lines = append(lines, "本次检查未启动新浏览器进程")
+	} else {
+		version, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
+		if version == "" && err == nil {
+			err = fmt.Errorf("请安装 Microsoft Edge WebView2 Runtime")
+		}
+		result("WebView2 "+version, err)
 	}
-	result("WebView2 "+version, err)
 	protector := core.DPAPI{}
 	b, e := protector.Seal([]byte("xterm-pro-check"))
 	if e == nil {
@@ -282,7 +315,7 @@ func checkEnvironment() (string, bool) {
 		}
 	}
 	result("Windows DPAPI", e)
-	result("会话和密码保存后重读", core.CheckProfile(protector))
+	result("会话和密码保存后重读", core.CheckProfileAt(testRoot, protector))
 	console := func(name string, run func(context.Context) error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

@@ -1,12 +1,13 @@
-import { call, bytes, errText, type Directory, type Transfer } from './api.ts'
+import { call, bytes, errText, uid, type Directory, type Entry, type Transfer } from './api.ts'
 import { action, esc, icon, toast, tool, $, $$, modal, field, textField, selected, attempt } from './ui.ts'
 import type { Tab } from './terminal.ts'
 import { conflictMenu, distribute, editRemote, peer, jobContent } from './transfers.ts'
-import { confirmBox } from './ui.ts'
+import { confirmBox, popup, type Item } from './ui.ts'
 import { recordings } from './recordings.ts'
 
 import { LocalBrowser, RemoteLocations, permissions } from './browse.ts'
-import { fileGrid, fileTick, searchFiles } from './filegrid.ts'
+import { fileGrid, fileName, fileTick, searchFiles } from './filegrid.ts'
+import { FileFilter } from './filterfiles.ts'
 import { Monitor } from './monitor.ts'
 import type { Settings } from './api.ts'
 export type Page = 'sessionView' | 'transfer' | 'monitor' | 'logs'
@@ -23,6 +24,9 @@ type ToolHooks = {
 }
 
 export class Panels {
+  private filter?: FileFilter
+  private disposeGrid?: () => void
+  private listing = ''
   private local = new LocalBrowser()
   private locations = new RemoteLocations()
   activeFile = ''
@@ -32,6 +36,7 @@ export class Panels {
 
   private fileList?: Directory
   private conflict = 'rename'
+  private namesOnly = false
   private refreshJobs = 0
   private refreshDownloads = 0
   constructor(private hooks: ToolHooks) {
@@ -55,13 +60,26 @@ export class Panels {
     return this.hooks.tabs().find((t) => t.id === id)
   }
   private picker(tabs: Tab[], choice: string) {
-    return `<select class="target-list" aria-label="目标会话">${tabs.map((t) => `<option value="${t.id}" ${selected(t.id === choice)}>${esc(t.title + ' · ' + t.description)}</option>`).join('')}</select>`
+    const label = (t: Tab) => t.title === t.host.host ? t.description : t.title + ' · ' + t.description
+    return `<select class="target-list" aria-label="目标会话">${tabs.map((t) => `<option value="${t.id}" ${selected(t.id === choice)}>${esc(label(t))}</option>`).join('')}</select>`
   }
   private empty(base: HTMLElement, title: string, detail: string) {
     base.innerHTML = `<div class="center-empty">${icon('server')}<h2>${esc(title)}</h2><p>${esc(detail)}</p>${action('new', 'plus', '新建会话', 'primary')}</div>`
     $('button', base).onclick = this.hooks.open
   }
+  private releaseListing() {
+    this.filter?.dispose()
+    this.filter = undefined
+    this.disposeGrid?.()
+    this.disposeGrid = undefined
+    if (this.listing) {
+      void call('cancelFilter', { kind: 'directory', token: this.listing }).catch(() => {})
+      this.listing = ''
+    }
+    this.fileList = undefined
+  }
   pause() {
+    this.releaseListing()
     this.metrics.show(false)
     ++this.refreshID
   }
@@ -76,6 +94,7 @@ export class Panels {
     this.metrics.refresh()
   }
   show(page: Page) {
+    if (page !== 'transfer') this.releaseListing()
     this.metrics.show(page === 'monitor', page === 'sessionView')
     ++this.refreshID
     if (page === 'transfer') {
@@ -100,6 +119,7 @@ export class Panels {
     }
   }
   private files() {
+    this.releaseListing()
     const page = $('#transfer')
     const tabs = this.remotes()
     const t = tabs.find((t) => t.id === this.activeFile) || tabs[0]
@@ -118,7 +138,7 @@ export class Panels {
         <input id="path" aria-label="远端目录" spellcheck="false" autocomplete="off" placeholder="输入绝对路径后按 Enter">
         ${tool('places', 'star', '目录收藏和最近访问')}${tool('cwd', 'terminal', '跟随终端目录')}${tool('refresh', 'refresh', '刷新')}${tool('folder', 'addFolder', '新建目录')}</form>
       <div class="remote-grid"></div></section></div>
-      <div class="transfer-status"><span id="fileCount"></span><span>双击编辑文本 · 支持拖入目录</span>${conflictMenu(this.conflict)}</div><div id="jobs"></div>`
+      <div class="transfer-status"><span id="fileCount"></span><span id="fileTip">双击编辑文本 · 支持拖入目录</span>${conflictMenu(this.conflict)}</div><div id="jobs"></div>`
     this.local.mount(async (items, revision) => {
       if (!this.fileList || this.activeFile !== t.id) throw Error('请先打开远端目录')
       await call('panelUp', {
@@ -161,10 +181,10 @@ export class Panels {
     void this.list(t, t.fileDir, !t.fileDir && t.host.protocol === 'ssh' ? 'initial' : 'explicit')
   }
   private async list(t: Tab, dir: string, mode: 'initial' | 'follow' | 'explicit' = 'explicit', reveal = '') {
+    this.releaseListing()
     const k = ++this.refreshID
     const root = $('.remote-grid'),
       path = $<HTMLInputElement>('#path')
-    this.fileList = undefined
     $('.file-actions', root.parentElement!)?.remove()
     path.value = dir
     root.innerHTML = '<div class="loading">正在读取远端目录…</div>'
@@ -178,12 +198,18 @@ export class Panels {
         }
         path.value = dir
       }
-      const value = await call<Directory>('list', { id: t.id, dir })
+      this.listing = uid()
+      const value = await call<Directory>('list', { id: t.id, dir, token: this.listing })
       if (k !== this.refreshID) return
+      this.listing = ''
       this.fileList = value
       this.locations.remember(t, value.path)
       t.fileDir = path.value = value.path
-      root.innerHTML = `<div class="file-head file-line"><span>名称</span><span>大小</span><span>修改时间</span><span></span></div><div id="entries"></div>`
+      root.innerHTML = '<div id="entries"></div>'
+      const modified = new Intl.DateTimeFormat('sv-SE', {
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit',
+        minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+      })
       const entries = $('#entries', root)
       const rows = value.entries
       const more = () => {
@@ -197,14 +223,33 @@ export class Panels {
         while (index < stop) {
           const i = index++,
             entry = rows[i]
-          html += `<div class="file-line file-row" draggable="${!entry.link}" data-index="${i}">
-          <button data-action="open" title="${esc(entry.name)}">${icon(entry.dir ? 'folder' : entry.link ? 'move' : 'file')}<span>${esc(entry.name)}</span></button>
-          <span>${entry.dir ? '—' : bytes(entry.size)}</span><span>${entry.modified > 0 ? new Date(entry.modified).toLocaleString('zh-CN', { hour12: false }) : '—'}</span>
-          <div>${entry.mode && !entry.link ? tool('chmod', 'lock', '修改权限 · ' + entry.mode) : ''}${tool('rename', 'move', '重命名')}${entry.link ? '' : (entry.dir ? tool('open', 'open', '打开目录') : tool('edit', 'edit', '编辑文本')) + tool('download', 'down', entry.dir ? '下载整个目录' : '下载到本机')}</div>${fileTick(entry)}</div>`
+          const stamp = entry.modified > 0 ? modified.format(entry.modified) : '—'
+          const hint = entry.name + ' · ' + stamp + (entry.mode ? ' · ' + entry.mode : '')
+          html += `<div class="file-line file-row${entry.dir ? ' folder-entry' : ''}" draggable="${!entry.link}" data-index="${i}">
+          <button data-action="open" title="${esc(hint)}" aria-label="${esc(entry.name)}">${icon(entry.dir ? 'folder' : entry.link ? 'move' : 'file')}${fileName(entry.name)}</button>
+          <span class="file-size">${entry.dir ? '' : bytes(entry.size)}</span><span class="file-date">${esc(stamp)}</span>
+          <div class="row-tools">${entry.link ? '' : tool('download', 'down', entry.dir ? '下载整个目录' : '下载到本机')}${tool('fileMenu', 'more', '更多操作')}</div>${fileTick(entry)}</div>`
         }
         entries.insertAdjacentHTML('beforeend', html)
       }
-      fileGrid('remote', root, entries, rows, more, {
+      const grid = fileGrid('remote', root, entries, rows, more, {
+        filter: () => {
+          if (this.filter) this.filter.toggle()
+          else
+            this.filter = new FileFilter({
+              id: t.id,
+              dir: value.path,
+              original: root,
+              grid,
+              peers: () => this.remotes(),
+              revision: () => this.local.view?.revision || '',
+              live: () => k === this.refreshID && this.activeFile === t.id,
+            })
+        },
+        dragOut: async (items) => {
+          if (k !== this.refreshID || this.activeFile !== t.id) throw Error('目录已改变，请重新选择')
+          await call('transferFiltered', { id: t.id, dir: value.path, kind: 'drag', items })
+        },
         search: () =>
           searchFiles(t.id, value.path, (path, name) => {
             if (k === this.refreshID) void this.list(t, path, 'explicit', name)
@@ -236,6 +281,25 @@ export class Panels {
           await call('panelDown', { id: t.id, items, dir: value.path, revision, conflict })
         },
       })
+      this.disposeGrid = grid.dispose
+      const view = $('[data-action=namesOnly]', grid.bar)
+      view.setAttribute('aria-controls', 'entries')
+      const applyView = () => {
+        root.parentElement!.classList.toggle('names-only', this.namesOnly)
+        view.setAttribute('aria-pressed', String(this.namesOnly))
+        view.title = this.namesOnly ? '显示大小和修改时间' : '仅名称，按窗口宽度分栏'
+        view.innerHTML = icon(this.namesOnly ? 'rows' : 'grid')
+      }
+      view.onclick = () => {
+        // Reflow the existing rows. No directory request, re-sort or loss of selection.
+        const top = root.getBoundingClientRect().top
+        const first = document.elementFromPoint(root.getBoundingClientRect().left + 16, top + 2)
+          ?.closest<HTMLElement>('#entries [data-index]')
+        this.namesOnly = !this.namesOnly
+        applyView()
+        if (first) root.scrollTop += first.getBoundingClientRect().top - top
+      }
+      applyView()
       if (reveal) {
         const at = rows.findIndex((item) => item.name === reveal)
         if (at > 149) {
@@ -251,50 +315,75 @@ export class Panels {
       const edit = async (name: string) => {
         if ((await editRemote(t, name)) && k === this.refreshID) await this.list(t, dir || value.path)
       }
+      const download = async (file: Entry) => {
+        if (this.conflict === 'replace' && !(await confirmBox(
+          '覆盖本地同名文件？',
+          '下载结束并通过校验后会替换同名文件。目录中的其他文件会保留。',
+          '继续',
+          true,
+        ))) return
+        if (k !== this.refreshID) return
+        await call('download', {
+          revision: this.local.view?.revision || '',
+          id: t.id,
+          dir: value.path,
+          name: file.name,
+          kind: file.dir ? 'folder' : 'file',
+          conflict: this.conflict,
+        })
+      }
+      const open = (file: Entry) => {
+        if (file.link) return toast('链接不会被自动跟随，请使用实际路径')
+        if (file.dir) return this.list(t, (value.path === '/' ? '' : value.path) + '/' + file.name)
+        return edit(file.name)
+      }
+      const fileAt = (el: Element) => rows[Number(el.closest<HTMLElement>('[data-index]')?.dataset.index)]
+      const menu = (anchor: HTMLElement | MouseEvent, file: Entry) => {
+        const items: Item[] = []
+        if (!file.link) {
+          items.push(
+            { label: file.dir ? '打开目录' : '编辑文本', icon: file.dir ? 'open' : 'edit', run: () => open(file) },
+            { label: file.dir ? '下载整个目录' : '下载到本机', icon: 'down', run: () => download(file) },
+          )
+        }
+        items.push({ label: '重命名', icon: 'move', run: () => this.change(t, file.name) })
+        if (file.mode && !file.link)
+          items.push({ label: '修改权限 · ' + file.mode, icon: 'lock', run: async () => {
+            if ((await permissions(t, file, value.path)) && k === this.refreshID)
+              await this.list(t, value.path)
+          } })
+        items.push({ label: '复制名称', icon: 'copy', divider: true, run: () => window.runtime.ClipboardSetText(file.name) })
+        popup(anchor, items.map((item) => ({
+          ...item, run: () => {
+            if (k !== this.refreshID || this.activeFile !== t.id) throw Error('目录已改变，请重新选择')
+            return item.run()
+          },
+        })))
+      }
+      entries.oncontextmenu = (e) => {
+        const file = fileAt(e.target as Element)
+        if (!file) return
+        e.preventDefault()
+        menu(e, file)
+      }
       entries.ondblclick = (e) => {
-        const el = (e.target as HTMLElement).closest<HTMLElement>('button[data-action=open]')
+        const el = (e.target as Element).closest<HTMLElement>('button[data-action=open]')
         if (!el) return
-        const file = rows[Number(el.closest<HTMLElement>('[data-index]')!.dataset.index)]
+        const file = fileAt(el)
         if (!file.dir && !file.link) void attempt(() => edit(file.name))
       }
       entries.onclick = (e) => {
-        const el = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')
+        const el = (e.target as Element).closest<HTMLElement>('[data-action]')
         if (!el) return
-        const file = rows[Number(el.closest<HTMLElement>('[data-index]')!.dataset.index)]
-        if (el.dataset.action === 'rename') void attempt(() => this.change(t, file.name))
-        else if (file.link) toast('链接不会被自动跟随，请使用实际路径')
-        else if (el.dataset.action === 'chmod')
-          void attempt(async () => {
-            if ((await permissions(t, file, value.path)) && k === this.refreshID)
-              await this.list(t, value.path)
-          })
-        else if (el.dataset.action === 'download')
-          void attempt(async () => {
-            if (
-              this.conflict === 'replace' &&
-              !(await confirmBox(
-                '覆盖本地同名文件？',
-                '下载结束并通过校验后会替换同名文件。目录中的其他文件会保留。',
-                '继续',
-                true,
-              ))
-            )
-              return
-            await call('download', {
-              revision: this.local.view?.revision || '',
-              id: t.id,
-              dir: value.path,
-              name: file.name,
-              kind: file.dir ? 'folder' : 'file',
-              conflict: this.conflict,
-            })
-          })
-        else if (file.dir) void this.list(t, (t.fileDir === '/' ? '' : t.fileDir) + '/' + file.name)
-        else if (el.dataset.action === 'edit' || e.detail === 0) void attempt(() => edit(file.name))
+        const file = fileAt(el)
+        if (el.dataset.action === 'fileMenu') menu(el, file)
+        else if (el.dataset.action === 'download') void attempt(() => download(file))
+        else if (file.dir || file.link || e.detail === 0) void attempt(() => open(file))
       }
       $('#fileCount').textContent = `${rows.length} 项`
     } catch (e) {
       if (k !== this.refreshID) return
+      this.listing = ''
       root.textContent = ''
       root.innerHTML = `<div class="loading red">${esc(errText(e))}</div>`
       $('#fileCount').textContent = '目录不可用，请检查路径和访问权限。'

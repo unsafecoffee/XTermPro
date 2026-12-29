@@ -88,6 +88,7 @@ export class Library {
   private anchor = ''
   private visibleHosts = new Map<string, HTMLElement>()
   private highlighted = new Set<string>()
+  private pendingList = false
   constructor(private api: Hooks) {
     $('#query').oninput = () => {
       this.picked.clear()
@@ -125,21 +126,6 @@ export class Library {
         })),
       ])
     }
-    const grip = $('#sideGrip')
-    grip.onpointerdown = (e) => {
-      if (e.button !== 0) return
-      e.preventDefault()
-      grip.setPointerCapture(e.pointerId)
-      grip.onpointermove = (ev) =>
-        document.documentElement.style.setProperty(
-          '--side',
-          Math.min(innerWidth * 0.36, Math.max(185, ev.clientX)) + 'px',
-        )
-      grip.onlostpointercapture = () => {
-        grip.onpointermove = null
-      }
-    }
-    grip.ondblclick = () => document.documentElement.style.removeProperty('--side')
   }
   setChoice(value: string) {
     const creds = this.api.data().credentials
@@ -246,8 +232,16 @@ export class Library {
       toast(`已导入 ${n} 台服务器`)
     }
   }
+  reveal() {
+    if (this.pendingList) this.list()
+    else this.highlight()
+  }
   list() {
     this.setChoice(this.choice)
+    // Quick connect remains live while the sidebar is closed. Coalesce
+    // inventory changes without building a hidden tree of thousands of rows.
+    this.pendingList = document.documentElement.classList.contains('collapsed')
+    if (this.pendingList) return
     const { hosts } = this.api.data(),
       live = this.api.ids(),
       active = this.api.active()
@@ -530,6 +524,7 @@ export class Library {
     }
   }
   highlight() {
+    if (this.pendingList || document.documentElement.classList.contains('collapsed')) return
     const live = this.api.ids(),
       active = this.api.active()
     // A focus change only touches open or previously highlighted sessions.

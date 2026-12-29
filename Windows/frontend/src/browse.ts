@@ -1,7 +1,7 @@
 import { call, bytes, type Directory, type Entry } from './api.ts'
 import { $, attempt, esc, icon, tool, toast, popup, modal, field, textField } from './ui.ts'
 import type { Tab } from './terminal.ts'
-import { fileGrid, fileTick } from './filegrid.ts'
+import { fileGrid, fileName, fileTick } from './filegrid.ts'
 
 type LocalView = Directory & { revision: string; canUp: boolean }
 export class LocalBrowser {
@@ -69,7 +69,7 @@ export class LocalBrowser {
         list
           .map(
             (e) => `<div class="local-row" draggable="${!e.link}" data-index="${i++}">${fileTick(e)}
-       <button type="button" data-action="enter" title="${esc(e.name)}" ${e.link ? 'disabled' : ''}>${icon(e.link ? 'move' : e.dir ? 'folder' : 'file')}<span>${esc(e.name)}</span></button>
+       <button type="button" data-action="enter" title="${esc(e.name)}" ${e.link ? 'disabled' : ''}>${icon(e.link ? 'move' : e.dir ? 'folder' : 'file')}${fileName(e.name)}</button>
        <small>${e.dir ? '' : bytes(e.size)}</small>${e.link ? '' : tool('push', 'right', e.dir ? '上传此目录' : '上传此文件')}</div>`,
           )
           .join(''),

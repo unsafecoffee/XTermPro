@@ -182,6 +182,12 @@ func (b *Broker) PendingTransfers() []Transfer {
 	defer b.mu.Unlock()
 	list := []Transfer{}
 	for id, p := range b.retries {
+		if p.selection != nil {
+			list = append(list, Transfer{ID: id, Name: p.selection.title(), Peer: p.peer, Direction: p.Direction,
+				Status: "failed", Snapshot: true, Phase: "等待重试", Remaining: p.count, Count: p.count, Total: p.total,
+				Error: "连接原服务器后可重试未完成的文件"})
+			continue
+		}
 		list = append(list, Transfer{ID: id, Name: path.Base(p.Remote), Peer: p.peer, Direction: p.Direction, Status: "paused", Phase: "等待继续", Done: max(p.progress, p.done), Total: p.total, Files: p.files, Count: p.count, Skipped: p.skipped, Error: "连接原服务器后可继续"})
 	}
 	return list

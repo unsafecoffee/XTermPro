@@ -48,6 +48,7 @@ export interface Settings {
   highlight?: boolean
   rules?: HighlightRule[]
   theme: 'dark' | 'light'
+  density?: 'compact' | 'standard'
   shell: string
   size: number
   history: number
@@ -98,6 +99,8 @@ export interface Prompt {
   canRemember: boolean
 }
 export interface Transfer {
+  snapshot?: boolean
+  remaining?: number
   id: string
   session: string
   name: string

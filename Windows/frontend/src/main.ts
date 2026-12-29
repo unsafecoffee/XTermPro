@@ -4,6 +4,9 @@ import './terminal.css'
 import './panels.css'
 import './preview.css'
 import './preview5.css'
+import './filterfiles.css'
+import './compact.css'
+import './directory.css'
 import { ExecutionPanel } from './execution.ts'
 import { OutWindows, satellite } from './satellite.ts'
 import {
@@ -21,12 +24,13 @@ import {
   type Prompt,
   type Transfer,
 } from './api.ts'
-import { $, $$, esc, icon, tool, action, toast, attempt, popup, modal, wireIcons, type Glyph } from './ui.ts'
+import { $, $$, esc, icon, action, toast, attempt, popup, modal, wireIcons, type Glyph } from './ui.ts'
 import { background } from './walls.ts'
 import { spaces } from './spaces.ts'
 import { forwards } from './forwards.ts'
 import { Tab } from './terminal.ts'
 import { Library, ask } from './library.ts'
+import { SessionSidebar } from './sidebar.ts'
 import { Desk } from './desk.ts'
 import { Preferences } from './settings.ts'
 import { binding, keyAction, quickKeys } from './keys.ts'
@@ -45,10 +49,13 @@ const pages: [Page | 'settings', string, Glyph][] = [
 ]
 let data: Snapshot,
   version = '',
+  bundledVersion = '',
   currentPage: Page = 'sessionView',
   custom = '',
-  size = 15
+  size: number,
+  savedSize: number
 let desk: Desk, library: Library, settings: Preferences, composer: Composer, panels: Panels
+let sidebar: SessionSidebar
 let prompts = Promise.resolve()
 let checks: ExecutionPanel
 let outWindows: OutWindows
@@ -87,10 +94,9 @@ async function reload() {
   }
   desk.paint(false)
   library.list()
-  if (!desk.tabs.size) welcome()
 }
 function switchMode(v: Settings, photo: string) {
-  size = v.size
+  if (v.size !== savedSize) size = savedSize = v.size
   data.settings = v
   custom = photo
   background(v, photo)
@@ -101,11 +107,11 @@ function switchMode(v: Settings, photo: string) {
     '同步键盘输入' + (binding(v, 'unsync') ? ' · ' + binding(v, 'unsync') + ' 停止' : '')
   $('#command').title =
     (binding(v, 'composer') ? binding(v, 'composer') + ' 聚焦 · ' : '') +
-    '仅记录本次运行从输入栏发送的单行命令，行首空格跳过记录'
+    'PageUp 按开头查找，Shift + Enter 换行。仅记录本次运行从输入栏发送的单行命令，行首空格跳过记录'
   if (!desk.layout.root) welcome()
   composer.update()
   workspace.configure(v)
-  scheduleUpdates(v.checkDaily)
+  scheduleUpdates(!bundledVersion && v.checkDaily)
   if (!v.reconnect) for (const tab of desk.all) if (tab.retryTimer) stopRetry(tab)
   status()
 }
@@ -145,42 +151,27 @@ function welcome() {
     .filter((h) => h.last)
     .sort((a, b) => b.last - a.last)
     .slice(0, 4)
-  root.innerHTML = `<div class="tab-strip welcome-tab">${tool('side', 'side', '显示或隐藏会话栏')}<div class="start-tab">${icon('grid')}开始</div>
-    ${tool('local', 'plus', '新建本地终端')}<span class="stretch"></span>${tool('theme', 'paint', '个性化终端')}</div>
-    <div class="start-scroll"><div class="home">
-      <div class="hero">
-        <div class="platform"><i></i>WINDOWS <span>2.0 PREVIEW</span></div>
-        <h1>欢迎使用 XTerm Pro</h1>
-        <div>${action('new', 'plus', '新建 SSH 会话', 'primary')}${action('local', 'terminal', '本地终端', 'glass')}</div>
-      </div>
-      <div class="home-body">
-        <div class="start-actions">
-          <h3>${recent.length ? '最近连接' : '快速开始'}</h3>
-          ${
-            recent.length
-              ? recent
-                  .map(
-                    (h) =>
-                      `<button data-saved="${h.id}"><i>${icon('server')}</i><span>${esc(h.name)}<small>${esc(h.user + '@' + h.host + ' · ' + h.protocol.toUpperCase())}</small></span>${icon('next')}</button>`,
-                  )
-                  .join('')
-              : [
-                  ['files', 'folder', '文件传输', '使用 SFTP、FTP 或显式 FTPS'],
-                  ['import', 'up', '导入服务器', '从 CSV 批量添加会话'],
-                  ['theme', 'paint', '个性化终端', '选择主题、壁纸和字体大小'],
-                ]
-                  .map(
-                    ([id, g, label, detail]) =>
-                      `<button data-action="${id}"><i>${icon(g as Glyph)}</i><span>${label}<small>${detail}</small></span>${icon('next')}</button>`,
-                  )
-                  .join('')
-          }
-        </div>
-        <div class="start-keys"><div><h3>常用快捷键</h3>${action('keys', 'keyboard', '全部', 'link')}</div>
-          ${quickKeys(data.settings)}
-        </div>
-      </div>
-    </div></div>`
+  const saved = recent.length ? recent : data.hosts.slice(0, 4)
+  root.innerHTML = `<div class="start-scroll"><div class="home">
+    <div class="start-actions">
+      <h2>快速开始</h2>
+      ${action('new', 'plus', '新建 SSH 会话', 'primary')}
+      ${action('local', 'terminal', '本地终端')}
+      ${action('files', 'folder', '文件传输')}
+      ${action('import', 'up', '导入会话')}
+      ${action('spaces', 'layers', '打开工作区')}
+    </div>
+    ${saved.length ? `<div class="start-recent">
+      <div><h2>${recent.length ? '最近连接' : '已保存的会话'}</h2>${action('sessions', 'side', '全部会话', 'link')}</div>
+      ${saved.map((h) => {
+        const detail = (h.user ? h.user + '@' : '') + h.host + ' · ' + h.protocol.toUpperCase()
+        return `<button data-saved="${esc(h.id)}" title="${esc(h.name + ' · ' + detail)}">
+          ${icon('server')}<span>${esc(h.name)}<small>${esc(detail)}</small></span>${icon('next')}
+        </button>`
+      }).join('')}
+    </div>` : `<div class="start-keys"><h2>常用快捷键</h2>${quickKeys(data.settings)}</div>`}
+    <footer>${action('theme', 'paint', '主题与壁纸', 'link')}${action('keys', 'keyboard', '全部快捷键', 'link')}</footer>
+  </div></div>`
   root.onclick = (ev) => {
     const button = (ev.target as Element).closest<HTMLButtonElement>('button')
     if (!button) return
@@ -190,8 +181,15 @@ function welcome() {
       return
     }
     switch (button.dataset.action) {
-      case 'side':
-        sidebar()
+      case 'sessions':
+        if ($<HTMLInputElement>('#query').value || library.filter !== 'all') {
+          $<HTMLInputElement>('#query').value = ''
+          $('#all').click()
+        }
+        sidebar.show()
+        break
+      case 'spaces':
+        $('#spaces').click()
         break
       case 'local':
         local()
@@ -215,10 +213,37 @@ function welcome() {
   }
 }
 function nav() {
+  $<HTMLButtonElement>('#toggleSidebar').disabled = settings.open
   for (const button of $$('#nav button'))
     button.classList.toggle('chosen', button.dataset.action === (settings.open ? 'settings' : currentPage))
 }
+function windowControls() {
+  const maximize = $('#maximize')
+  $('#titlebar').ondblclick = (event) => {
+    if (event.button === 0 && !(event.target as Element).closest('button, #quick, #nav, .caption'))
+      window.runtime.WindowToggleMaximise()
+  }
+  $('#min').onclick = () => window.runtime.WindowMinimise()
+  maximize.onclick = () => window.runtime.WindowToggleMaximise()
+  $('#exit').onclick = () => void workspace.flush().then(() => window.runtime.Quit())
+
+  // Also follow native window snapping, keyboard shortcuts and title-bar
+  // double-clicks. Query once after a resize burst rather than on every drag.
+  let delay = 0
+  const refresh = async () => {
+    const maximized = await window.runtime.WindowIsMaximised().catch(() => undefined)
+    if (maximized === undefined) return
+    maximize.title = maximized ? '还原' : '最大化'
+    maximize.innerHTML = icon(maximized ? 'copy' : 'square')
+  }
+  window.addEventListener('resize', () => {
+    clearTimeout(delay)
+    delay = window.setTimeout(refresh, 140)
+  })
+  void refresh()
+}
 function page(id: Page) {
+  sidebar.dismiss()
   if (id !== 'sessionView') composer.stopSync(true)
   if (settings.open) settings.cancel()
   currentPage = id
@@ -231,12 +256,9 @@ function page(id: Page) {
   panels.show(id)
   status()
 }
-function sidebar() {
-  document.documentElement.classList.toggle('collapsed')
-  desk.current?.focus()
-}
 function preferences(index = 0) {
   if (settings.open) return
+  sidebar.dismiss()
   composer.stopSync(true)
   panels.pause()
   settings.show(index)
@@ -432,6 +454,7 @@ function shortcut(e: KeyboardEvent): boolean {
   const t = desk.current
   switch (op) {
     case 'quick':
+      sidebar.dismiss()
       $<HTMLInputElement>('#addr').select()
       break
     case 'local':
@@ -541,6 +564,7 @@ function consume(f: Frame) {
         else if (
           !$('#sessionView').hidden &&
           !$('dialog[open]') &&
+          !$('#sidebar').contains(document.activeElement) &&
           document.activeElement !== $('#command') &&
           document.activeElement !== $('#addr')
         )
@@ -577,10 +601,11 @@ function waitForConnection(t: Tab, same: boolean) {
 }
 async function boot() {
   wireIcons()
-  const init = await call<{ data: Snapshot; version: string; warning?: string; pending?: Transfer[] }>('init')
+  const init = await call<{ data: Snapshot; version: string; bundledVersion?: string; warning?: string; pending?: Transfer[] }>('init')
   data = init.data
   version = init.version
-  size = data.settings.size
+  bundledVersion = init.bundledVersion || ''
+  size = savedSize = data.settings.size
   if (data.settings.wallpaper === 'custom')
     custom = await call<string>('image').catch(() => {
       toast('无法打开自定义背景', true)
@@ -589,7 +614,7 @@ async function boot() {
   $('#nav').innerHTML = pages
     .map(
       ([key, label, g]) =>
-        `<button data-action="${key}" title="${label}">${icon(g)}<span>${label}</span></button>`,
+        `<button data-action="${key}" title="${label}" aria-label="${label}">${icon(g)}<span>${label}</span></button>`,
     )
     .join('')
   $$('#nav button').forEach(
@@ -609,7 +634,6 @@ async function boot() {
     close: (t) => void attempt(() => closeTab(t)),
     duplicate,
     add: () => local(),
-    sidebar,
     changed,
     settings: () => preferences(),
     editor: () => void library.edit(),
@@ -662,6 +686,14 @@ async function boot() {
     active: () => desk.current?.host.id || '',
     ids: () => new Set([...desk.tabs.values()].filter((t) => t.state === 'ready').map((t) => t.host.id)),
   })
+  sidebar = new SessionSidebar(
+    () => {
+      if (settings?.open || $('dialog[open]')) return
+      if (currentPage === 'sessionView' && desk.current?.isShell) desk.current.focus()
+      else $('#toggleSidebar').focus()
+    },
+    () => library.reveal(),
+  )
   panels = new Panels({
     settings: () => data.settings,
     monitorSettings: () => preferences(9),
@@ -683,6 +715,7 @@ async function boot() {
     data: () => data,
     custom: () => custom,
     version,
+    bundledVersion,
     reload,
     updated: switchMode,
     restore: () => {
@@ -701,27 +734,11 @@ async function boot() {
         desk.layout.panes.filter((p) => !desk.layout.zoom || p.id === desk.layout.zoom).map((p) => p.current),
       ),
   )
-  $('#min').onclick = () => window.runtime.WindowMinimise()
+  windowControls()
   checks = new ExecutionPanel(
     () => desk.all,
     () => composer.stopSync(true),
   )
-  $('#maximize').onclick = () => window.runtime.WindowToggleMaximise()
-  $('#exit').onclick = () => void workspace.flush().then(() => window.runtime.Quit())
-  // A per-monitor DPI change need not resize the CSS box. Let xterm refresh
-  // its cell metrics first, then fit only visible panes on the next frame.
-  function watchResolution() {
-    const media = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
-    media.addEventListener(
-      'change',
-      () => {
-        watchResolution()
-        desk.all.forEach((t) => t.resize())
-      },
-      { once: true },
-    )
-  }
-  watchResolution()
   window.addEventListener('pagehide', () => void workspace.flush())
   $('#local').onclick = () => local()
   $('#shells').onclick = () =>
@@ -795,7 +812,7 @@ async function boot() {
   page('sessionView')
   document.body.classList.add('ready')
   if (init.warning) toast(init.warning, true)
-  scheduleUpdates(data.settings.checkDaily)
+  scheduleUpdates(!bundledVersion && data.settings.checkDaily)
   void stream().catch((e) => toast('连接引擎已停止 · ' + errText(e), true))
   startMore()
 }

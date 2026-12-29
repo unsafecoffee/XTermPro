@@ -71,12 +71,12 @@ dialog footer button {
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  font-size: 14px;
+  font-size: var(--item-size);
 }
 .field > span,
 summary {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .field > input,
 .password,
@@ -107,7 +107,7 @@ summary {
   align-items: center;
   gap: 9px;
   cursor: pointer;
-  font-size: 13.5px;
+  font-size: var(--ui-size);
 }
 .auth-secret > .checkbox,
 .remember,
@@ -120,7 +120,7 @@ details summary {
 .note {
   margin: 6px 0;
   background: var(--soft);
-  font-size: 13px;
+  font-size: var(--label-size);
   line-height: 1.6;
   display: flex;
   align-items: flex-start;
@@ -134,7 +134,7 @@ details summary {
   margin-top: 2px;
 }
 .prompt-text {
-  font-size: 14px;
+  font-size: var(--item-size);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
@@ -146,7 +146,7 @@ details summary {
 .form-error {
   margin-top: 12px;
   color: var(--red);
-  font-size: 13px;
+  font-size: var(--label-size);
   overflow-wrap: anywhere;
 }
 .credentials {
@@ -243,7 +243,7 @@ details summary {
 }
 .popup button {
   justify-content: flex-start;
-  font-size: 13.5px;
+  font-size: var(--ui-size);
   gap: 12px;
   text-align: left;
 }
@@ -271,7 +271,7 @@ details summary {
   display: flex;
   gap: 10px;
   align-items: center;
-  font-size: 13px;
+  font-size: var(--label-size);
   max-width: 465px;
   padding: 12px 18px;
   box-shadow: var(--shadow);
@@ -441,7 +441,7 @@ label.setting {
 }
 .segmented button {
   min-height: 28px;
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .segmented .chosen {
   background: var(--brand);
@@ -600,7 +600,7 @@ label.setting {
   width: auto;
   min-width: 100px;
   max-width: 46%;
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .path-bar {
   margin-bottom: 10px;
@@ -636,7 +636,7 @@ label.setting {
   padding: 4px 16px;
   min-height: 39px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .file-head {
   position: sticky;
@@ -656,7 +656,7 @@ label.setting {
 }
 .file-row > button {
   min-width: 0;
-  font-size: 14px;
+  font-size: var(--item-size);
   justify-content: flex-start;
   padding: 0;
   color: var(--text);
@@ -699,7 +699,7 @@ label.setting {
   align-items: center;
   padding: 6px 12px;
   min-height: 41px;
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .job svg {
   color: var(--accent);
@@ -726,7 +726,7 @@ progress::-webkit-progress-value {
 }
 .metric {
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--item-size);
 }
 .metric > svg {
   color: var(--accent);
@@ -744,7 +744,7 @@ progress::-webkit-progress-value {
   margin-top: 12px;
 }
 .stats-note {
-  font-size: 13px;
+  font-size: var(--label-size);
   color: var(--muted);
   margin-top: 12px;
   white-space: pre-wrap;
@@ -754,7 +754,7 @@ progress::-webkit-progress-value {
   padding: 15px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--label-size);
   user-select: text;
 }
 
@@ -781,7 +781,7 @@ progress::-webkit-progress-value {
 .backup-profile p,
 .backup-actions p {
   margin: 3px 0 0;
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .backup-metrics {
   margin-top: 18px;
@@ -807,7 +807,7 @@ progress::-webkit-progress-value {
 .restore-hint,
 .restore-summary > p {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .backup-actions > div {
   padding: 5px 0;
@@ -846,7 +846,7 @@ progress::-webkit-progress-value {
 .target-head select {
   width: auto;
   padding: 5px 10px;
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .job > div {
   min-width: 0;
@@ -953,7 +953,7 @@ progress::-webkit-progress-value {
 .archive-status,
 .play-info {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .archive-status {
   padding-top: 10px;

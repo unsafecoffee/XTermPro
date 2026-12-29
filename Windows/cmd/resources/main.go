@@ -33,7 +33,7 @@ func main() {
 	for _, folder := range os.Args[1:] {
 		var rs winres.ResourceSet
 		must(rs.SetIcon(winres.ID(1), icon))
-		ver := [4]uint16{2, 0, 0, 5}
+		ver := [4]uint16{2, 0, 0, 9}
 		label := "XTerm Pro"
 		identity := "unsafecoffee.XTermPro"
 		if folder != "." {

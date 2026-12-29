@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/unsafecoffee/XTermPro/windows/internal/core"
+	"github.com/unsafecoffee/XTermPro/windows/internal/fixed"
 )
 
 // Only the Go test binary contains this loopback bridge. The Windows desktop
@@ -166,6 +167,11 @@ func TestDesktopUI(t *testing.T) {
 	if os.Getenv("XTP_UI_LAB") != "1" {
 		t.Skip("use npm run test:ui")
 	}
+	if os.Getenv("XTP_STANDALONE_LAB") == "1" {
+		original := bundledVersion
+		bundledVersion = fixed.Version
+		defer func() { bundledVersion = original }()
+	}
 	dir := t.TempDir()
 	_, key := labStore(t, dir)
 	var current atomic.Pointer[Desktop]
@@ -192,6 +198,10 @@ func TestDesktopUI(t *testing.T) {
 			return "测试环境\n临时资料库读写通过", false
 		}}
 		a.updates.client.Transport = fakeFeed([]release{sampleRelease("2.0.1", a.updates.arch, "setup.exe")}, demoAsset, nil)
+		if bundledVersion != "" {
+			a.updates = nil
+			a.editors.tempBase = dir
+		}
 		a.windows.launch = func() (*windowPeer, error) {
 			from, send := io.Pipe()
 			recv, to := io.Pipe()

@@ -77,7 +77,8 @@ export function preview4(page, shot) {
     },
     async files(read) {
       const file = $('.file-row').filter({ hasText: 'UI upload.txt' })
-      await file.locator('[data-action=chmod]').click()
+      await file.click({ button: 'right' })
+      await page.getByRole('menuitem', { name: /修改权限/ }).click()
       await $('[name=mode]').fill('640')
       await submit()
       await file.locator('[title*="640"]').waitFor()

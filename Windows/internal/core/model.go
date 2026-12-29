@@ -15,7 +15,7 @@ import (
 	"unicode"
 )
 
-const Version = "2.0.0-preview.5"
+const Version = "2.0.0-preview.9"
 
 func newID() string {
 	var b [16]byte
@@ -45,6 +45,7 @@ type Settings struct {
 	Highlight         bool              `json:"highlight,omitempty"`
 	Rules             []HighlightRule   `json:"rules,omitempty"`
 	Theme             string            `json:"theme"`
+	Density           string            `json:"density,omitempty"`
 	Shell             string            `json:"shell"`
 	Size              int               `json:"size"`
 	History           int               `json:"history"`
@@ -68,11 +69,15 @@ type Settings struct {
 }
 
 func defaults() Settings {
-	return Settings{Theme: "dark", Shell: "powershell", Size: 15, History: 5000, AutoCopy: true, RightPaste: true, ConfirmClose: true, Remember: true, Opacity: 18,
+	return Settings{Theme: "dark", Density: "compact", Shell: "powershell", Size: 13, History: 5000, AutoCopy: true, RightPaste: true, ConfirmClose: true, Remember: true, Opacity: 18,
 		Commands: []Command{{Name: "磁盘容量", Text: "df -h"}, {Name: "内存占用", Text: "free -h"}, {Name: "系统负载", Text: "uptime"}, {Name: "最近日志", Text: "journalctl -n 50 --no-pager"}}}
 }
 
 func (s Settings) validate() error {
+	// Older profiles have no density. Keep their terminal size unchanged.
+	if s.Density != "" && s.Density != "compact" && s.Density != "standard" {
+		return errors.New("请选择有效的界面大小")
+	}
 	if err := checkKeys(s.Hotkeys); err != nil {
 		return err
 	}

@@ -25,6 +25,7 @@ type dialogs interface {
 }
 
 type Desktop struct {
+	filters          filterView
 	editors          editSessions
 	windows          windowPool
 	local            localPanel
@@ -44,6 +45,9 @@ type Desktop struct {
 }
 
 type request struct {
+	Token         string            `json:"token"`
+	Indexes       []int             `json:"indexes"`
+	Filter        core.FilterSpec   `json:"filter"`
 	Items         []selectedItem    `json:"items"`
 	Results       []core.Execution  `json:"results"`
 	Forward       core.Forward      `json:"forward"`
@@ -191,7 +195,7 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 	case "word":
 		return core.Word(r.Name, r.Text, r.Cols)
 	case "init":
-		return map[string]any{"version": core.Version, "data": s.Snapshot(), "warning": a.startupWarning, "pending": b.PendingTransfers()}, nil
+		return map[string]any{"version": core.Version, "bundledVersion": bundledVersion, "data": s.Snapshot(), "warning": a.startupWarning, "pending": b.PendingTransfers()}, nil
 	case "snapshot":
 		return s.Snapshot(), nil
 	case "recordings":
@@ -268,7 +272,18 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 	case "cwd":
 		return b.WorkingDirectory(r.ID, r.Dir)
 	case "list":
-		return b.List(r.ID, r.Dir)
+		return a.remoteList(r)
+	case "filterFiles":
+		return a.filterFiles(r)
+	case "cancelFilter":
+		if r.Kind == "directory" {
+			a.filters.release(r.Token)
+		} else if r.Token != "" {
+			a.filters.reset(r.Token)
+		}
+		return nil, nil
+	case "transferFiltered":
+		return a.transferFiltered(r)
 	case "searchFiles":
 		return b.SearchRemote(r.ID, r.Dir, r.Name)
 	case "panelUp", "panelDown":

@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"time"
 	"unsafe"
 )
@@ -62,14 +61,8 @@ func launchWindow() (*windowPeer, error) {
 // process's DPI context, not screen pixels from another monitor.
 func mainDropPosition() (float64, float64, bool) {
 	user := windows.NewLazySystemDLL("user32.dll")
-	class, _ := windows.UTF16PtrFromString("XTermProDesktop")
-	hwnd, _, _ := user.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(class)), 0)
-	var pid uint32
+	hwnd := mainHandle()
 	if hwnd == 0 {
-		return 0, 0, false
-	}
-	_, _ = windows.GetWindowThreadProcessId(windows.HWND(hwnd), &pid)
-	if pid != uint32(os.Getpid()) {
 		return 0, 0, false
 	}
 	if v, _, _ := user.NewProc("IsIconic").Call(hwnd); v != 0 {
@@ -106,9 +99,16 @@ func satelliteWindow() error {
 		}
 	}
 	s := newSatellite(in, out)
-	base, err := os.UserCacheDir()
+	paths, err := localLayout()
 	if err != nil {
 		return err
+	}
+	if ok, err := paths.prepareRuntime(false); !ok || err != nil {
+		return err
+	}
+	class := "XTermProTerminalView"
+	if paths.browser != "" {
+		class += "Standalone"
 	}
 	web, err := fs.Sub(assets, "frontend/dist")
 	if err != nil {
@@ -120,6 +120,6 @@ func satelliteWindow() error {
 		Bind:             []interface{}{s},
 		OnDomReady:       func(ctx context.Context) { go func() { <-s.done; wr.Quit(ctx) }() },
 		AssetServer:      &assetserver.Options{Assets: web},
-		Windows:          &winopts.Options{WindowClassName: "XTermProTerminalView", DisablePinchZoom: true, WebviewUserDataPath: filepath.Join(base, "XTerm Pro", "WebView2"), DLLSearchPaths: winopts.DLLSearchSystem32, ResizeDebounceMS: 16},
+		Windows:          &winopts.Options{WindowClassName: class, DisablePinchZoom: true, WebviewUserDataPath: paths.webData(), WebviewBrowserPath: paths.browser, DLLSearchPaths: winopts.DLLSearchSystem32, ResizeDebounceMS: 16},
 	})
 }

@@ -95,7 +95,7 @@ export class Composer {
   }
   private fit() {
     this.text.style.height = 'auto'
-    this.text.style.height = Math.min(104, Math.max(34, this.text.scrollHeight + 2)) + 'px'
+    this.text.style.height = Math.min(104, this.text.scrollHeight + 2) + 'px'
   }
   private eligible() {
     return this.tabs().filter(
@@ -277,6 +277,12 @@ export class Composer {
     el.innerHTML = `<button class="cmd-title">${icon('layers')}快捷命令${icon('chevron')}</button><i></i>
       <div>${s.commands.map((v, i) => `<button class="chip" title="${esc(v.text)}">${icon((['disk', 'ram', 'cpu', 'logs'] as const)[i] || 'terminal')}${esc(v.name)}</button>`).join('')}${tool('new', 'plus', '管理快捷命令')}</div>`
     $('[data-action=new]', el).onclick = this.manage
+    const strip = $('div', el)
+    strip.onwheel = (event) => {
+      if (event.ctrlKey || strip.scrollWidth <= strip.clientWidth || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+      strip.scrollLeft += event.deltaY
+      event.preventDefault()
+    }
     $('.cmd-title', el).title = '按名称、命令内容或分组查找'
     $('.cmd-title', el).onclick = () =>
       void attempt(async () => {

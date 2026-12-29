@@ -54,6 +54,7 @@ export function imageFor(key: string, custom = '', small = false) {
 export function background(s: Settings, custom: string) {
   const body = document.documentElement
   body.dataset.theme = s.theme
+  body.dataset.density = s.density || 'compact'
   body.style.setProperty('--wall', imageFor(s.wallpaper, custom))
   body.style.setProperty('--wall-opacity', String(s.opacity / 100))
   body.style.setProperty('--terminal', colors[s.wallpaper] || 'var(--canvas)')

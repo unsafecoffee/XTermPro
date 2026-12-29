@@ -46,7 +46,7 @@ func run(env []string, bin string, args ...string) []byte {
 func target(arch string) []string {
 	return append(os.Environ(), "GOOS=windows", "GOARCH="+arch, "CGO_ENABLED=0")
 }
-func notices(env []string) []byte {
+func notices(env []string, tags string) []byte {
 	var out bytes.Buffer
 	out.WriteString("XTerm Pro · Windows\nThird-party notices\n\n")
 	appendText := func(name, file string) {
@@ -55,7 +55,7 @@ func notices(env []string) []byte {
 		out.WriteString("\n")
 	}
 	appendText(runtime.Version(), filepath.Join(runtime.GOROOT(), "LICENSE"))
-	used := string(run(env, "go", "list", "-deps", "-tags", tag, "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}\t{{.Dir}}{{end}}{{end}}", "."))
+	used := string(run(env, "go", "list", "-deps", "-tags", tags, "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}\t{{.Dir}}{{end}}{{end}}", "."))
 	seen := map[string]bool{}
 	lines := strings.Split(used, "\n")
 	sort.Strings(lines)
@@ -146,6 +146,13 @@ func main() {
 		panic("build frontend first")
 	}
 	run(nil, "go", "run", "./cmd/resources", ".")
+	if len(os.Args) > 1 {
+		if len(os.Args) != 3 || os.Args[1] != "-standalone" {
+			panic("usage: go run ./cmd/package [-standalone path-to-FixedVersionRuntime.x64.cab]")
+		}
+		standalone(os.Args[2])
+		return
+	}
 	var manifest bytes.Buffer
 	for _, cpu := range []struct {
 		label, arch string
@@ -160,7 +167,7 @@ func main() {
 		verifyPE(app, cpu.machine)
 		write(filepath.Join(dir, "README.txt"), append([]byte{0xef, 0xbb, 0xbf}, read("installer/README.txt")...))
 		write(filepath.Join(dir, "LICENSE.txt"), read("../LICENSE"))
-		write(filepath.Join(dir, "THIRD-PARTY.txt"), notices(env))
+		write(filepath.Join(dir, "THIRD-PARTY.txt"), notices(env, tag))
 		base := "XTerm-Pro-" + core.Version + "-windows-" + cpu.label
 		zipFile := base + "-portable.zip"
 		setup := base + "-setup.exe"

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-density="compact" class="collapsed">
   <head>
     <meta charset="utf-8" />
     <meta
@@ -16,6 +16,9 @@
     <div id="app">
       <header id="titlebar">
         <div class="brand"><img src="/icon.png" alt="" /><b>XTerm Pro</b></div>
+        <button id="toggleSidebar" aria-controls="sidebar" aria-expanded="false" title="展开会话栏">
+          <i data-icon="side"></i>会话
+        </button>
         <form id="quick" autocomplete="off">
           <i data-icon="zap"></i>
           <input
@@ -50,7 +53,7 @@
               spellcheck="false"
           /></label>
           <div class="quicklinks">
-            <div class="local-row">
+            <div class="local-shortcut">
               <button id="local"><i data-icon="terminal"></i>本地终端<kbd>Ctrl T</kbd></button
               ><button class="icon" id="shells" title="选择终端"><i data-icon="chevron"></i></button>
             </div>
@@ -91,7 +94,7 @@
                   id="command"
                   rows="1"
                   aria-label="输入命令"
-                  placeholder="输入命令，PageUp 按开头查找，Shift + Enter 换行"
+                  placeholder="输入命令，Shift + Enter 换行"
                   title="Ctrl + Shift + E 聚焦 · 仅回看本次运行从输入栏发送的单行命令，行首空格跳过记录"
                   spellcheck="false"
                 ></textarea>

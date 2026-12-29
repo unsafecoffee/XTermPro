@@ -44,15 +44,12 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  height: 41px;
+  height: var(--tab-height);
   flex: none;
   border-bottom: 1px solid var(--line);
   background: var(--bar);
   gap: 0;
   overflow: hidden;
-}
-.tab-strip > button.icon {
-  margin: 0 6px;
 }
 .tab-list {
   display: flex;
@@ -68,15 +65,14 @@
 #snippets > div::-webkit-scrollbar {
   height: 0;
 }
-.tab-list > [data-tab],
-.start-tab {
+.tab-list > [data-tab] {
   display: flex;
   align-items: center;
   gap: 9px;
   max-width: 224px;
   min-width: 106px;
   height: 100%;
-  font-size: 13.5px;
+  font-size: var(--ui-size);
   flex: none;
   cursor: default;
   color: var(--muted);
@@ -90,20 +86,13 @@
   color: var(--text);
   background: var(--soft);
 }
-.tab-list > [data-tab].selected,
-.start-tab {
+.tab-list > [data-tab].selected {
   color: var(--text);
   background: var(--canvas);
 }
-.focused [data-tab].selected,
-.start-tab {
+.focused [data-tab].selected {
   color: var(--accent);
   box-shadow: inset 0 2px 0 var(--brand);
-}
-.start-tab {
-  min-width: 95px;
-  justify-content: center;
-  padding: 0 18px;
 }
 [data-tab] .icon {
   width: 20px;
@@ -137,7 +126,7 @@
 }
 .tab-tools button {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--label-size);
 }
 .tab-tools button b {
   font-weight: 400;
@@ -169,6 +158,9 @@
 .terminal-frame {
   position: absolute;
   inset: 0;
+  /* FitAddon reads the parent's computed height and width. Exclude padding
+     so the last terminal row is never fitted into the bottom margin. */
+  box-sizing: content-box;
   padding: 10px 5px 7px 13px;
   overflow: hidden;
   --wails-drop-target: drop;
@@ -329,7 +321,6 @@
   }
 }
 @container xt-pane (max-width:320px) {
-  .tab-strip > button.icon,
   .tab-tools [data-action='new'] {
     display: none;
   }
@@ -372,7 +363,7 @@
   min-width: 0;
 }
 #snippets button {
-  font-size: 13px;
+  font-size: var(--label-size);
   min-height: 28px;
 }
 #snippets .chip {
@@ -400,7 +391,7 @@
 }
 #scope {
   background: var(--button);
-  font-size: 13px;
+  font-size: var(--label-size);
   color: var(--muted);
   min-height: 35px;
 }
@@ -411,7 +402,7 @@
   width: 14px;
 }
 #command {
-  font: 14px/20px var(--mono);
+  font: var(--item-size)/20px var(--mono);
   padding: 7px 12px;
   min-height: 36px;
   height: 36px;
@@ -427,7 +418,7 @@
   color: var(--muted);
   background: var(--button);
   min-height: 35px;
-  font-size: 13px;
+  font-size: var(--label-size);
   flex: none;
 }
 #syncInput.live,

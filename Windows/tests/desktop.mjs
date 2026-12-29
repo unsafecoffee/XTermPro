@@ -2,6 +2,9 @@ import { chromium, firefox } from 'playwright'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { filterTest } from './preview6.mjs'
+import { densityTest, directoryViewTest } from './preview8.mjs'
+import { compactWindow, liveWindow, manyTabs, narrowPage } from './preview9.mjs'
 import { preview4 } from './preview4.mjs'
 import { windowTest, filesTest, checksTest, extrasTest } from './preview5.mjs'
 import net from 'node:net'
@@ -55,11 +58,16 @@ const setup = (session) => {
     if (reply.error) throw new Error(reply.error)
     return reply.data
   }
-  let clipboard = ''
+  let clipboard = '', maximized = false
   window.wailsbindings = JSON.stringify({
     main: { [location.search === '?aux' ? 'Satellite' : 'Desktop']: { Call: {}, Poll: {} } },
   })
   window.WailsInvoke = async (message) => {
+    if (message === 'Wt') {
+      maximized = !maximized
+      window.dispatchEvent(new Event('resize'))
+      return
+    }
     if (!message.startsWith('C')) return
     const { name, args = [], callbackID: callbackid } = JSON.parse(message.slice(1))
     let result, error
@@ -68,6 +76,7 @@ const setup = (session) => {
       else if (name === 'main.Satellite.Poll') result = await invoke('aux-poll')
       else if (name === 'main.Satellite.Call') result = await invoke('aux-' + args[0], args[1])
       else if (name === 'main.Desktop.Call') result = await invoke(...args)
+      else if (name === ':wails:WindowIsMaximised') result = maximized
       else if (name === ':wails:ClipboardGetText') result = clipboard
       else if (name === ':wails:ClipboardSetText') {
         clipboard = args[0]
@@ -122,6 +131,8 @@ try {
   await page.goto(url)
   await $('body.ready').waitFor()
   await shot('01-home')
+  await densityTest(page)
+  await compactWindow(page, shot)
   await $('#local').click()
   await $('[data-tab][data-state=ready]').waitFor()
   const screen = $('.xterm-screen')
@@ -129,9 +140,13 @@ try {
   await page.keyboard.down('Control')
   await page.mouse.wheel(0, -95)
   await page.keyboard.up('Control')
-  await page.waitForFunction(() => document.querySelector('[data-size]').textContent !== '15 px')
+  await page.waitForFunction(() => document.querySelector('[data-size]').textContent === '14 px')
+  await $('#nav [data-action=settings]').click()
+  await $('[data-layout-size=standard]').click()
+  await $('.settings-body [data-action=cancel]').click()
+  assert.equal(await $('[data-size]').textContent(), '14 px')
   await page.keyboard.press('Control+0')
-  await page.waitForFunction(() => document.querySelector('[data-size]').textContent === '15 px')
+  await page.waitForFunction(() => document.querySelector('[data-size]').textContent === '13 px')
   await page.keyboard.type('echo desktop-ok')
   await page.keyboard.press('Enter')
   await page
@@ -142,6 +157,7 @@ try {
   await shot('02-local')
   assert.equal(await $('.xterm').count(), 1)
   assert.match(await $('.xterm-rows').innerText(), /desktop-ok/)
+  await liveWindow(page, shot)
   await windowTest(page, shot, url)
   // Exercise the actual xterm.js key handler, Wails bridge and test PTY.
   if (process.platform !== 'win32' && (await fs.stat('/bin/bash').catch(() => null))?.isFile()) {
@@ -226,17 +242,29 @@ try {
   await $('[name=logOutput]').check()
   await $('.settings-nav [data-action="7"]').click()
   const copyReport = $('[data-action=copyReport]')
-  await $('[data-action=checkUpdate]').click()
-  await $('[data-action=downloadUpdate]').click()
-  await $('dialog [type=submit]').click()
-  await $('[data-action=installUpdate]').waitFor()
-  assert.match(await $('[data-update-message]').innerText(), /已校验/)
-  await $('.settings-nav [data-action="6"]').click()
-  await $('[data-action=listPoints]').click()
-  await $('.point-row').first().waitFor()
-  assert.match(await $('.point-row').first().innerText(), /2\.0\.1/)
-  await $('.settings-nav [data-action="7"]').click()
-  console.log('Passed simulated release UI, package integrity and recovery point lookup')
+  if (process.env.XTP_STANDALONE_LAB === '1') {
+    const about = await $('.settings-body').innerText()
+    assert.match(about, /完整绿色版/)
+    assert.match(about, /内置 WebView2/)
+    assert.match(about, /Data/)
+    assert.doesNotMatch(about, /LOCALAPPDATA|安装程序|应用更新/)
+    assert.equal(await $('[data-action=checkUpdate], [name=checkDaily], [name=updateTrack]').count(), 0)
+    await page.waitForFunction(() => !document.querySelector('#alerts .toast'))
+    await shot('standalone-about')
+    console.log('Passed standalone version, profile, manual upgrades and no update controls')
+  } else {
+    await $('[data-action=checkUpdate]').click()
+    await $('[data-action=downloadUpdate]').click()
+    await $('dialog [type=submit]').click()
+    await $('[data-action=installUpdate]').waitFor()
+    assert.match(await $('[data-update-message]').innerText(), /已校验/)
+    await $('.settings-nav [data-action="6"]').click()
+    await $('[data-action=listPoints]').click()
+    await $('.point-row').first().waitFor()
+    assert.match(await $('.point-row').first().innerText(), /2\.0\.1/)
+    await $('.settings-nav [data-action="7"]').click()
+    console.log('Passed simulated release UI, package integrity and recovery point lookup')
+  }
   assert.equal(await copyReport.isVisible(), false)
   await $('[data-action=check]').click()
   await copyReport.waitFor()
@@ -367,6 +395,7 @@ try {
   await $('[data-tab] [data-action=close]').first().click()
   await $('#welcome').waitFor()
   console.log('Passed drag-to-end, nested dock, focus, batch and close')
+  await manyTabs(page, shot, addLocal)
   const p4 = preview4(page, shot)
   await p4.look()
   if (process.env.XTP_STRESS === '1' && engine === chromium) {
@@ -379,6 +408,7 @@ try {
   await page.setViewportSize({ width: 945, height: 613 })
   await shot('04-light')
   await $('#addSession').click()
+  await narrowPage(page, shot, 'new', ['dialog', '.modal-body', 'dialog footer'])
   await shot('05-new')
   assert.ok(await $('dialog [type=submit]').isVisible())
   await $('dialog header button').click()
@@ -467,6 +497,14 @@ try {
     await checksTest(page, shot, dir)
     await $('#nav [data-action=transfer]').click()
     await $('.file-row').first().waitFor()
+    const fileSelectors = ['#transfer', '#transfer .page-head', '.remote-side .path-bar', '.directory-bar', '.remote-grid']
+    await narrowPage(page, shot, 'transfer', fileSelectors)
+    await $('#localToggle').click()
+    await $('#localBrowser .local-grid').waitFor()
+    await narrowPage(page, shot, 'dual', [...fileSelectors, '#localBrowser', '.local-grid'])
+    await $('#localToggle').click()
+    await $('#localBrowser').waitFor({ state: 'hidden' })
+    await directoryViewTest(page, dir, shot)
     await $('#transfer [data-action=upload]').click()
     await $('.file-row').filter({ hasText: 'UI upload.txt' }).waitFor()
     await $('.file-row').filter({ hasText: 'UI upload.txt' }).locator('[data-action=download]').click()
@@ -487,7 +525,8 @@ try {
     await btn('确认写入').click()
     await $('#editor').waitFor({ state: 'hidden' })
     assert.equal(await read('remote/UI upload.txt'), '已修改\n<script>保留为原文</script>')
-    await uploaded.locator('[data-action=edit]').click()
+    await uploaded.locator('[data-action=fileMenu]').click()
+    await page.getByRole('menuitem', { name: '编辑文本' }).click()
     await $('#editor').fill('discard')
     await $('#editor').press('Escape')
     await $('dialog').last().locator('[type=submit]').click()
@@ -506,6 +545,7 @@ try {
     await shot('07-files')
     await p4.files(read)
     await filesTest(page, shot, read)
+    await filterTest(page, shot, dir, read)
     await $('#nav [data-action=sessionView]').click()
     await $('.pane.focused .terminal-frame').click({ position: { x: 60, y: 60 } })
     await page.keyboard.type('cd /silent')
@@ -521,10 +561,13 @@ try {
     await $('.metric').first().waitFor()
     assert.equal(await $('.monitor-row[data-peer]').count(), 1)
     assert.equal(await $('.trend').count(), 4)
-    await wait(1600)
+    // CPU utilisation is a delta. The initial sample only shows load.
+    await page.waitForFunction(() => /\d+\.\d%/.test(document.querySelector('.metric')?.innerText || ''))
     await shot('19-monitor')
+    await narrowPage(page, shot, 'monitor', ['#monitor', '#monitor .page-head'])
     assert.match(await $('.metric').first().innerText(), /\d+\.\d%/)
     await $('#nav [data-action=logs]').click()
+    await narrowPage(page, shot, 'logs', ['#logs', '#logs .page-head'])
     assert.match(await $('.log-text').innerText(), /tester@lab/)
     await $('#logs [data-action=archive]').click()
     await $('.clip-row').first().waitFor()
@@ -548,8 +591,15 @@ try {
     await $('#nav [data-action=sessionView]').click()
     await $('[data-tab] [data-action=close]').first().click()
     await $('[data-tab] [data-action=close]').first().click()
+    await page.setViewportSize({ width: 800, height: 476 })
+    await $('#sidebar').waitFor({ state: 'hidden' })
+    await $('#welcome [data-saved]').first().waitFor()
+    await $('#welcome [data-action=sessions]').click()
     await $('div.host').click()
     await $('[data-tab][data-state=ready]').waitFor()
+    assert.equal(await $('#sidebar').isVisible(), false)
+    await page.setViewportSize({ width: 1400, height: 875 })
+    await $('#sidebar').waitFor()
     assert.equal(await dialog().count(), 0)
     console.log('Passed real UI SSH login, duplicate, SFTP, monitoring, logs and reconnect')
   }
@@ -569,7 +619,15 @@ try {
   await $('dialog header button').click()
   await $('#library').click()
   await page.getByRole('menuitem', { name: '导入服务器 CSV' }).click()
+  const previousRows = await $('.host').count()
+  await page.setViewportSize({ width: 800, height: 476 })
+  await $('#sidebar').waitFor({ state: 'hidden' })
   await $('dialog [type=submit]').click()
+  await $('#alerts .toast').filter({ hasText: '已导入 1000' }).first().waitFor()
+  assert.equal(await $('.host').count(), previousRows, 'hidden inventory rendered during import')
+  assert.ok(await $('#choice').isVisible(), 'quick connect lost its credential picker')
+  await page.setViewportSize({ width: 1400, height: 875 })
+  await $('#sidebar').waitFor()
   await $('.group-title').first().waitFor()
   assert.equal(await $('.group-title').count(), 40)
   await $('#query').fill('server-299.')

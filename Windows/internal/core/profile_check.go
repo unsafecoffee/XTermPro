@@ -8,8 +8,12 @@ import (
 
 // CheckProfile exercises the same write, replacement and reload paths as the
 // desktop client. It never opens the user's store or initiates a connection.
-func CheckProfile(protector Protector) (err error) {
-	dir, err := os.MkdirTemp("", "XTerm Pro-自检-")
+func CheckProfile(protector Protector) error { return CheckProfileAt("", protector) }
+
+// CheckProfileAt also verifies that the standalone folder is writable.
+// It creates a temporary sibling, leaving any existing Data untouched.
+func CheckProfileAt(base string, protector Protector) (err error) {
+	dir, err := os.MkdirTemp(base, "XTerm Pro-自检-")
 	if err != nil {
 		return errors.New("无法创建临时目录")
 	}

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 // Only display data crosses the bridge. A retry is tied to the original peer
 // and to paths chosen in the native picker, never to a path supplied by JS.
 type Transfer struct {
+	Snapshot  bool   `json:"snapshot,omitempty"`
+	Remaining int    `json:"remaining,omitempty"`
 	ID        string `json:"id"`
 	Session   string `json:"session"`
 	Peer      string `json:"peer"`
@@ -35,6 +38,7 @@ type CopyRequest struct {
 	Directory bool
 }
 type copyPlan struct {
+	selection        *filterCopy
 	tempID, parentID string
 	progress         int64
 	CopyRequest
@@ -182,7 +186,12 @@ func (b *Broker) Queue(reqs []CopyRequest) ([]string, error) {
 	return ids, nil
 }
 func makeJob(id string, t *endpoint, f *files, p *copyPlan) *job {
-	return &job{Transfer: Transfer{ID: id, Session: t.id, Peer: p.peer, Name: path.Base(p.Remote), Direction: p.Direction, Phase: "排队中", Status: "running", Done: p.done, Total: p.total, Files: p.files, Count: p.count, Skipped: p.skipped}, tab: t, fs: f, plan: p}
+	j := &job{Transfer: Transfer{ID: id, Session: t.id, Peer: p.peer, Name: path.Base(p.Remote), Direction: p.Direction, Phase: "排队中", Status: "running", Done: p.done, Total: p.total, Files: p.files, Count: p.count, Skipped: p.skipped}, tab: t, fs: f, plan: p}
+	if p.selection != nil {
+		j.Snapshot = true
+		j.Name = p.selection.title()
+	}
+	return j
 }
 func (b *Broker) enqueue(j *job) {
 	j.ctx, j.stop = context.WithCancel(j.tab.ctx)
@@ -204,7 +213,7 @@ func (b *Broker) Retry(id, session string, discard bool) (err error) {
 		// disconnected FTP server must leave the queue entry usable.
 		defer func() {
 			b.mu.Lock()
-			if err == nil {
+			if err == nil && p.selection == nil {
 				err = b.Store.forgetTransfer(id)
 			}
 			if err == nil {
@@ -262,7 +271,11 @@ func (j *job) run() {
 	select {
 	case b.slots <- struct{}{}:
 		j.start = time.Now()
-		err = j.fs.with(j.ctx, j.execute)
+		if j.plan.selection != nil {
+			err = j.fs.with(j.ctx, j.runSelection)
+		} else {
+			err = j.fs.with(j.ctx, j.execute)
+		}
 		<-b.slots
 	case <-j.ctx.Done():
 		err = j.ctx.Err()
@@ -278,7 +291,7 @@ func (j *job) run() {
 		if saveErr != nil {
 			_ = b.Store.forgetTransfer(j.ID)
 		}
-	} else {
+	} else if !j.Snapshot {
 		_ = b.Store.forgetTransfer(j.ID)
 	}
 	b.mu.Lock()
@@ -288,7 +301,7 @@ func (j *job) run() {
 	case err == nil:
 		j.Status = "done"
 		j.Phase = "已校验"
-	case !j.keepPartial() && j.ctx.Err() != nil:
+	case !j.keepPartial() && j.ctx.Err() != nil && (!j.Snapshot || j.intent.Load() == 2 || b.ctx.Err() != nil):
 		j.Status = "cancelled"
 	case j.intent.Load() == 1:
 		j.Status = "paused"
@@ -297,6 +310,23 @@ func (j *job) run() {
 		j.Error = err.Error()
 		if j.tab.ctx.Err() != nil {
 			j.Error = "连接中断，重新连接后可以继续"
+		}
+	}
+	// A filtered job is memory-only and retried at file boundaries.
+	// Share one search budget across retained manifests to bound memory.
+	if j.Snapshot && j.Status == "failed" && j.plan.count > 0 {
+		used := j.plan.count
+		for _, p := range b.retries {
+			if p.selection != nil {
+				used += p.count
+			}
+		}
+		if used <= maxFilterRows {
+			j.Remaining = j.plan.count
+			j.Error = fmt.Sprintf("%d 个未完成 · %s", j.Remaining, j.Error)
+			b.retries[j.ID] = j.plan
+		} else {
+			j.Error = "请重新筛选 · " + j.Error
 		}
 	}
 	if err != nil && j.keepPartial() {

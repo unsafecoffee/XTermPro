@@ -15,10 +15,11 @@ import (
 // Store local temporary paths only in the native layer. Neither the remote
 // file name nor renderer content can become an editor flag or executable.
 type editSessions struct {
-	mu     sync.Mutex
-	files  map[string]scratchFile
-	launch func(string) (bool, error)
-	closed bool
+	mu       sync.Mutex
+	files    map[string]scratchFile
+	tempBase string
+	launch   func(string) (bool, error)
+	closed   bool
 }
 type scratchFile struct {
 	root       *os.Root
@@ -43,7 +44,7 @@ func (m *editSessions) open(name, text string) (string, error) {
 	default:
 		ext = ".txt"
 	}
-	dir, e := os.MkdirTemp("", "XTermPro-Edit-")
+	dir, e := os.MkdirTemp(m.tempBase, "XTermPro-Edit-")
 	if e != nil {
 		return "", errors.New("无法创建编辑临时目录")
 	}

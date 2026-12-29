@@ -7,6 +7,35 @@ import (
 	"testing"
 )
 
+func TestDesktopDensityAndSavedTerminalSize(t *testing.T) {
+	s := tempStore(t)
+	v := s.Options()
+	if v.Density != "compact" || v.Size != 13 {
+		t.Fatalf("new profile: density %q, size %d", v.Density, v.Size)
+	}
+
+	// Older profiles omit density. Opening them must preserve both a previous
+	// default and an explicitly selected terminal font size.
+	for _, tc := range []struct {
+		density string
+		size    int
+	}{{"", 15}, {"", 17}, {"standard", 17}, {"compact", 17}} {
+		v.Density, v.Size = tc.density, tc.size
+		must(t, s.Preferences(v, nil))
+		reopened, err := OpenStore(filepath.Dir(s.file), s.p)
+		must(t, err)
+		must(t, reopened.FirstLaunch())
+		got := reopened.Options()
+		if got.Density != tc.density || got.Size != tc.size {
+			t.Fatalf("%+v reopened as density %q, size %d", tc, got.Density, got.Size)
+		}
+	}
+	v.Density = "invalid"
+	if s.Preferences(v, nil) == nil || s.Options().Density != "compact" {
+		t.Fatal("invalid density must not replace the last saved setting")
+	}
+}
+
 func TestGBKFragmented(t *testing.T) {
 	data := "开始 A\r\n你好，世界\x1b[31m错误\x1b[0m"
 	raw, e := encodeKeys("gbk", data)

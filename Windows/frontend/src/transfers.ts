@@ -301,8 +301,14 @@ export function jobContent(j: Transfer) {
           : j.count > 1
             ? '完成 ' + j.files + ' / ' + j.count + ' 个文件'
             : '')
+  const retry = j.snapshot ? `仅重试未完成的 ${j.remaining} 个文件` : paused ? '继续传输' : '重试'
+  const controls = active
+    ? (j.snapshot ? '' : tool('pause', 'pause', '暂停')) + tool('cancel', 'x', '取消传输')
+    : (paused || failed) && (!j.snapshot || j.remaining)
+      ? tool('retry', paused ? 'play' : 'refresh', retry) + tool('discardJob', 'trash', j.snapshot ? '移除任务' : '移除任务和临时文件')
+      : tool('hide', 'x', '移除记录')
   return `${icon(j.direction === 'up' ? 'up' : 'down')}<div title="${esc(j.peer)}"><span>${esc(j.name)}</span><small>${esc(j.peer)}</small></div>
  <div class="job-meter"><progress max="100" value="${j.status === 'done' ? 100 : pct}"></progress><small>${bytes(j.done)} / ${bytes(j.total)}</small></div>
  <div title="${esc(rate)}"><span class="${failed ? 'red' : ''}">${esc(status)}${active && j.total ? ' · ' + pct + '%' : ''}</span>${rate ? `<small>${esc(rate)}</small>` : ''}</div>
- <div class="job-tools">${active ? tool('pause', 'pause', '暂停') + tool('cancel', 'x', '取消传输') : paused || failed ? tool('retry', paused ? 'play' : 'refresh', paused ? '继续传输' : '重试') + tool('discardJob', 'trash', '移除任务和临时文件') : tool('hide', 'x', '移除记录')}</div>`
+ <div class="job-tools">${controls}</div>`
 }
