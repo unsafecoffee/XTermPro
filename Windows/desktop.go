@@ -26,6 +26,8 @@ type dialogs interface {
 
 type Desktop struct {
 	engine           *core.Broker
+	updates          *updater
+	startupWarning   string
 	ui               dialogs
 	photoMu          sync.Mutex
 	pending          []byte
@@ -37,24 +39,28 @@ type Desktop struct {
 }
 
 type request struct {
-	ID            string          `json:"id"`
-	Kind          string          `json:"kind"`
-	Name          string          `json:"name"`
-	Text          string          `json:"text"`
-	Password      string          `json:"password"`
-	WithPasswords bool            `json:"withPasswords"`
-	WithSettings  bool            `json:"withSettings"`
-	WithRules     bool            `json:"withRules"`
-	Forget        bool            `json:"forget"`
-	Cols          int             `json:"cols"`
-	Rows          int             `json:"rows"`
-	Host          core.Host       `json:"host"`
-	Credential    core.Credential `json:"credential"`
-	Settings      core.Settings   `json:"settings"`
-	Session       core.Connect    `json:"session"`
-	Answer        core.Reply      `json:"answer"`
-	Dir           string          `json:"dir"`
-	Paths         []string        `json:"paths"`
+	Targets       []string          `json:"targets"`
+	Conflict      string            `json:"conflict"`
+	Revision      string            `json:"revision"`
+	Layout        core.WindowLayout `json:"layout"`
+	ID            string            `json:"id"`
+	Kind          string            `json:"kind"`
+	Name          string            `json:"name"`
+	Text          string            `json:"text"`
+	Password      string            `json:"password"`
+	WithPasswords bool              `json:"withPasswords"`
+	WithSettings  bool              `json:"withSettings"`
+	WithRules     bool              `json:"withRules"`
+	Forget        bool              `json:"forget"`
+	Cols          int               `json:"cols"`
+	Rows          int               `json:"rows"`
+	Host          core.Host         `json:"host"`
+	Credential    core.Credential   `json:"credential"`
+	Settings      core.Settings     `json:"settings"`
+	Session       core.Connect      `json:"session"`
+	Answer        core.Reply        `json:"answer"`
+	Dir           string            `json:"dir"`
+	Paths         []string          `json:"paths"`
 }
 
 func (a *Desktop) Poll() []core.Frame { return a.engine.Poll() }
@@ -68,6 +74,36 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 	}
 	b, s := a.engine, a.engine.Store
 	switch action {
+	case "updateState", "checkUpdate", "dailyUpdate", "downloadUpdate", "showUpdate", "installUpdate":
+		u := a.updates
+		if u == nil {
+			return nil, errors.New("当前环境不支持应用更新")
+		}
+		switch action {
+		case "updateState":
+			return u.snapshot(), nil
+		case "checkUpdate", "dailyUpdate":
+			return u.check(r.Kind, action == "dailyUpdate")
+		case "downloadUpdate":
+			return u.download(r.ID)
+		default:
+			return nil, u.use(r.ID, action == "installUpdate")
+		}
+	case "points":
+		return s.Points()
+	case "createPoint":
+		return s.CreatePoint("手动创建 · " + core.Version)
+	case "deletePoint":
+		return nil, s.DeletePoint(r.ID)
+	case "restorePoint":
+		if b.Count() != 0 {
+			return nil, errors.New("请先关闭活动会话再恢复本机资料")
+		}
+		v, e := s.RestorePoint(r.ID)
+		if e == nil {
+			b.Logs.Configure()
+		}
+		return v, e
 	case "checkEnvironment":
 		if a.checkEnvironment == nil {
 			return nil, errors.New("环境自检仅在 Windows 桌面版可用")
@@ -81,9 +117,19 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 	case "word":
 		return core.Word(r.Name, r.Text, r.Cols)
 	case "init":
-		return map[string]any{"version": core.Version, "data": s.Snapshot()}, nil
+		return map[string]any{"version": core.Version, "data": s.Snapshot(), "warning": a.startupWarning}, nil
 	case "snapshot":
 		return s.Snapshot(), nil
+	case "recordings":
+		return b.Logs.Search(r.Name, r.Dir, r.Text, r.Rows)
+	case "replay":
+		return b.Logs.Replay(r.ID)
+	case "removeRecording":
+		return nil, b.Logs.Delete(r.ID)
+	case "loadLayout":
+		return s.LoadLayout()
+	case "saveLayout":
+		return nil, s.SaveLayout(r.Layout)
 	case "saveHost":
 		return s.SaveHost(r.Host, r.Password, r.Forget)
 	case "saveCredential":
@@ -97,6 +143,7 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 		if err := s.Preferences(r.Settings, a.pending); err != nil {
 			return nil, err
 		}
+		b.Logs.Configure()
 		a.pending = nil
 		return nil, nil
 	case "remove":
@@ -123,47 +170,38 @@ func (a *Desktop) Call(action, raw string) (any, error) {
 	case "cancel":
 		b.Cancel(r.ID)
 		return nil, nil
+	case "pause":
+		b.Pause(r.ID)
+		return nil, nil
+	case "retry", "discardJob":
+		return nil, b.Retry(r.ID, r.Name, action == "discardJob")
+	case "readText", "saveRemoteText":
+		return b.EditText(r.ID, r.Dir, r.Name, r.Revision, r.Text, action == "saveRemoteText")
 	case "upload":
-		files := r.Paths
-		if len(files) == 0 {
-			var err error
-			files, err = a.ui.pick("files")
-			if err != nil || len(files) == 0 {
-				return nil, err
-			}
-		} else {
-			if len(files) > 32 {
-				return nil, errors.New("一次最多上传 32 个文件")
-			}
-			target, err := b.UploadTarget(r.ID, r.Dir)
-			if err != nil {
-				return nil, err
-			}
-			if !a.ui.approveUpload(files, target) {
-				return nil, nil
-			}
-		}
-		if len(files) > 32 {
-			return nil, errors.New("一次最多上传 32 个文件")
-		}
-		var ids []string
-		for _, file := range files {
-			id, err := b.Transfer(r.ID, "up", r.Dir, file)
-			if err != nil {
-				return nil, err
-			}
-			ids = append(ids, id)
-		}
-		return ids, nil
+		return a.upload(r)
 	case "download":
-		if path.Base(r.Name) != r.Name || strings.ContainsAny(r.Name, "/\\\x00\r\n") {
+		if r.Name == "" || r.Name == "." || r.Name == ".." || path.Base(r.Name) != r.Name || strings.ContainsAny(r.Name, "/\\\x00\r\n") {
 			return nil, errors.New("文件名无效")
 		}
-		target, err := a.ui.save("download", suggestFile(r.Name))
-		if err != nil || target == "" {
-			return nil, err
+		var target string
+		folder := r.Kind == "folder"
+		if folder {
+			d, err := a.ui.pick("destination")
+			if err != nil || len(d) == 0 || d[0] == "" {
+				return nil, err
+			}
+			if !filepath.IsLocal(r.Name) {
+				return nil, errors.New("目录名无效，请先改名")
+			}
+			target = filepath.Join(d[0], r.Name)
+		} else {
+			var err error
+			target, err = a.ui.save("download", suggestFile(r.Name))
+			if err != nil || target == "" {
+				return nil, err
+			}
 		}
-		return b.Transfer(r.ID, "down", path.Join(r.Dir, r.Name), target)
+		return b.Queue([]core.CopyRequest{{Session: r.ID, Direction: "down", Remote: path.Join(r.Dir, r.Name), Local: target, Directory: folder, Conflict: r.Conflict}})
 	case "key":
 		names, err := a.ui.pick("key")
 		if err != nil || len(names) == 0 {
@@ -320,4 +358,56 @@ func readLimited(file string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("文件不能超过 %d MB", limit>>20)
 	}
 	return data, nil
+}
+func (a *Desktop) upload(r request) (any, error) {
+	targets := r.Targets
+	if len(targets) == 0 {
+		targets = []string{r.ID}
+	}
+	if len(targets) > 128 {
+		return nil, errors.New("一次最多选择 128 台服务器")
+	}
+	var labels []string
+	for _, id := range targets {
+		label, e := a.engine.UploadTarget(id, r.Dir)
+		if e != nil {
+			return nil, e
+		}
+		labels = append(labels, label)
+	}
+	files := r.Paths
+	drop := len(files) > 0
+	if !drop {
+		var e error
+		kind := "files"
+		if r.Kind == "folder" {
+			kind = "folder"
+		}
+		files, e = a.ui.pick(kind)
+		if e != nil || len(files) == 0 || files[0] == "" {
+			return nil, e
+		}
+	}
+	if len(files)*len(targets) > 256 {
+		return nil, errors.New("文件数量与目标数量的乘积不能超过 256")
+	}
+	if drop || len(targets) > 1 || r.Conflict == "replace" {
+		label := strings.Join(labels[:min(len(labels), 8)], "\n")
+		if len(labels) > 8 {
+			label += fmt.Sprintf("\n…共 %d 个目标", len(labels))
+		}
+		if r.Conflict == "replace" {
+			label += "\n同名文件将被覆盖"
+		}
+		if !a.ui.approveUpload(files, label) {
+			return nil, nil
+		}
+	}
+	var requests []core.CopyRequest
+	for _, file := range files {
+		for _, id := range targets {
+			requests = append(requests, core.CopyRequest{Session: id, Direction: "up", Remote: r.Dir, Local: file, Conflict: r.Conflict})
+		}
+	}
+	return a.engine.Queue(requests)
 }

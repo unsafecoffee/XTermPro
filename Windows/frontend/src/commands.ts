@@ -1,10 +1,27 @@
 import { type Settings } from './api.ts'
 import { type Tab } from './terminal.ts'
 import { CommandHistory, historyKey } from './history.ts'
-import { $, $$, esc, icon, checked, modal, attempt, tool, toast } from './ui.ts'
+import {
+  $,
+  $$,
+  esc,
+  icon,
+  checked,
+  modal,
+  attempt,
+  tool,
+  toast,
+  field,
+  textField,
+  note,
+  selected,
+} from './ui.ts'
+import { matching, parameters, substitute, type Scope } from './batch.ts'
 
 export class Composer {
-  private mode: 'one' | 'some' | 'all' = 'one'
+  private mode: Scope = 'one'
+  private group = ''
+  private sync?: { source: Tab; dest: Tab[] }
   private selection = new Set<string>()
   private text = $<HTMLTextAreaElement>('#command')
   private history = new CommandHistory()
@@ -16,8 +33,12 @@ export class Composer {
     private current: () => Tab | undefined,
     private settings: () => Settings,
     private manage: () => void,
+    private visible: () => Set<string>,
   ) {
-    $('#scope').onclick = () => void this.targets()
+    $('#scope').onclick = () => void attempt(() => this.targets(false))
+    $('#syncInput').onclick = () => (this.sync ? this.stopSync(true) : void attempt(() => this.targets(true)))
+    window.addEventListener('blur', () => this.stopSync(true))
+    this.text.addEventListener('focus', () => this.stopSync(true))
     $('#composer').onsubmit = (e) => {
       e.preventDefault()
       void attempt(() => this.submit())
@@ -77,75 +98,173 @@ export class Composer {
     this.text.style.height = Math.min(104, Math.max(34, this.text.scrollHeight + 2)) + 'px'
   }
   private eligible() {
-    return this.tabs().filter((t) => t.isShell && t.state === 'ready')
-  }
-  private picked() {
-    return this.eligible().filter(
-      (t) => this.mode === 'all' || (this.mode === 'some' ? this.selection.has(t.id) : this.current() === t),
+    return this.tabs().filter(
+      (t) => t.isShell && t.state === 'ready' && t.host.protocol === this.current()?.host.protocol,
     )
   }
-  private async targets() {
+  private resetTargets() {
+    this.selection.clear()
+    this.mode = 'one'
+    this.group = ''
+  }
+  private picked() {
+    return this.eligible().filter((t) =>
+      this.mode === 'one' ? t === this.current() : this.selection.has(t.id),
+    )
+  }
+  stopSync(notify = false) {
+    if (!this.sync) return
+    this.sync = undefined
+    this.status()
+    if (notify) toast('已停止同步输入')
+  }
+  // xterm onData also emits mouse reports, pasted text and responses to
+  // device queries. Only explicitly confirmed keyboard events go to peers.
+  mirror(source: Tab, text: string) {
+    const sync = this.sync
+    if (!sync || source !== sync.source) return
+    if (source !== this.current() || sync.dest.some((t) => t.state !== 'ready' || !this.tabs().includes(t))) {
+      this.stopSync(true)
+      return
+    }
+    for (const t of sync.dest)
+      if (t !== source)
+        void t.write(text).catch(() => {
+          if (this.sync === sync) {
+            this.stopSync()
+            toast('同步输入失败，请核对各终端状态', true)
+          }
+        })
+  }
+  private async targets(sync: boolean) {
+    this.stopSync()
     const list = this.eligible()
-    if (!list.length) {
+    const source = this.current()
+    if (!source || source.state !== 'ready' || !list.length) {
       toast('暂无可输入命令的终端')
       return
     }
-    await modal({
-      title: '命令发送范围',
-      icon: 'layers',
-      accept: '应用',
-      body: `<div class="radio-list">
-        ${[
-          ['one', '当前会话'],
-          ['all', '全部已连接终端'],
-          ['some', '选择指定终端'],
-        ]
-          .map(
-            ([k, label]) =>
-              `<label><input type="radio" name="scope" value="${k}" ${checked(this.mode === k)}>${label}</label>`,
-          )
-          .join('')}
-        <div class="targets">${list.map((t) => `<label><input type="checkbox" name="id" value="${t.id}" ${checked(this.selection.has(t.id))}>${esc(t.title)}<small>${esc(t.description)}</small></label>`).join('')}</div></div>`,
-      init: (f) =>
-        $$('[name=id]', f).forEach(
-          (el) =>
-            (el.onchange = () => {
-              $<HTMLInputElement>('[value=some]', f).checked = true
-            }),
+    const local = !!source.req.local
+    if (sync && list.length < 2) {
+      toast('请先打开至少两个' + (local ? '本地' : 'SSH') + '终端')
+      return
+    }
+    const groups = [...new Set(list.map((t) => t.host.group).filter(Boolean))]
+    const choices = [
+      ...(sync ? [] : [['one', '当前会话']]),
+      ['visible', '当前分屏'],
+      ['all', local ? '全部本地终端' : '全部 SSH 会话'],
+      ['some', '指定终端'],
+      ...(groups.length ? [['group', '按分组']] : []),
+    ]
+    const initial = sync ? 'some' : this.mode === 'group' && !groups.includes(this.group) ? 'one' : this.mode
+    const ok = await modal({
+      title: sync ? '同步键盘输入' : '命令发送范围',
+      icon: sync ? 'keyboard' : 'layers',
+      width: 560,
+      accept: sync ? '开始同步' : '应用',
+      danger: sync,
+      body:
+        `<div class="radio-list batch">
+      <div class="batch-scopes">${choices.map(([k, label]) => `<label><input type="radio" name="scope" value="${k}" ${checked(initial === k)}>${label}</label>`).join('')}
+      ${groups.length ? `<select aria-label="会话分组" name="group">${groups.map((g) => `<option ${selected(g === this.group)}>${esc(g)}</option>`).join('')}</select>` : ''}</div>
+      <div class="batch-total"></div>
+      <div class="targets">${list.map((t) => `<label><input type="checkbox" name="id" value="${t.id}" ${checked(sync ? t === source : this.selection.has(t.id))} ${sync && t === source ? 'disabled' : ''}>${esc(t.title)}<small>${esc(t.description)}</small>${sync && t === source ? ' · 输入端' : ''}</label>`).join('')}</div></div>` +
+        note(
+          sync
+            ? '所选终端会实时收到按键，包括回车。请勿输入密码。切换标签、粘贴或按 Ctrl + Shift + Y 会停止同步。'
+            : '仅列出已连接的' + (local ? '本地' : 'SSH') + '终端。发送一次后自动回到当前会话。',
         ),
+      init: (f) => {
+        const boxes = $$<HTMLInputElement>('[name=id]', f)
+        const refresh = () => {
+          const mode = new FormData(f).get('scope') as Scope
+          const group = String(new FormData(f).get('group') || '')
+          const dest = new Set<string>(
+            matching(
+              list,
+              source,
+              mode,
+              new Set(boxes.filter((c) => c.checked).map((c) => c.value)),
+              this.visible(),
+              group,
+            ).map((t) => t.id),
+          )
+          if (sync) dest.add(source.id)
+          for (const box of boxes) box.checked = dest.has(box.value)
+          $('.batch-total', f).textContent =
+            `${local ? '本地终端' : 'SSH 会话'} · 已选 ${dest.size} / ${list.length}`
+        }
+        f.onchange = (e) => {
+          const name = (e.target as HTMLInputElement).name
+          if (name === 'id' || name === 'group')
+            $<HTMLInputElement>('[name=scope][value=' + (name === 'id' ? 'some' : 'group') + ']', f).checked =
+              true
+          refresh()
+        }
+        refresh()
+      },
       save: (f) => {
         const d = new FormData(f),
-          mode = String(d.get('scope')),
-          ids = d.getAll('id') as string[]
-        if (mode === 'some' && !ids.length) throw Error('至少选择一个终端')
-        this.mode = mode === 'some' ? 'some' : mode === 'all' ? 'all' : 'one'
-        this.selection = new Set(ids)
+          mode = String(d.get('scope')) as Scope,
+          ids = $$<HTMLInputElement>('[name=id]:checked', f).map((c) => c.value)
+        if (this.current() !== source || ids.some((id) => !this.eligible().some((t) => t.id === id)))
+          throw Error('连接状态已变化，请重新选择')
+        if (!ids.length) throw Error('至少选择一个终端')
+        if (sync) {
+          if (ids.length < 2) throw Error('请再选择一个同步目标')
+          this.resetTargets()
+          this.sync = { source, dest: list.filter((t) => ids.includes(t.id)) }
+        } else {
+          this.mode = mode
+          this.selection = new Set(ids)
+          this.group = String(d.get('group') || '')
+        }
         this.status()
       },
     })
-    this.text.focus()
+    if (sync && ok) source.focus()
+    else if (!sync) this.text.focus()
   }
   status() {
     const current = this.current()
     $('#commandbar').hidden = !current?.isShell
     if (this.active !== current) {
+      this.resetTargets()
       const line = this.history.cancel() ?? this.line()
       if (this.active) this.drafts.set(this.active, line)
       this.active = current
       this.showLine((current && this.drafts.get(current)) || { text: '', caret: 0 })
     }
     const available = this.eligible()
-    if (!available.length) {
-      this.mode = 'one'
-      this.selection.clear()
+    if (this.sync && (this.sync.source !== current || !this.sync.dest.every((t) => available.includes(t)))) {
+      this.sync = undefined
+      toast('同步输入已停止，当前标签或连接状态已变化')
+    }
+    const syncBtn = $<HTMLButtonElement>('#syncInput')
+    syncBtn.classList.toggle('live', !!this.sync)
+    syncBtn.innerHTML = icon('keyboard') + (this.sync ? '停止同步 · ' + this.sync.dest.length : '同步输入')
+    syncBtn.setAttribute('aria-pressed', String(!!this.sync))
+    for (const el of $$('[data-tab]'))
+      el.classList.toggle('sync-target', !!this.sync?.dest.some((t) => t.id === el.dataset.tab))
+    if (!available.length || (this.mode !== 'one' && this.picked().length !== this.selection.size)) {
+      this.resetTargets()
       if (!this.tabs().length) this.history.discard()
     }
     const btn = $('#scope')
     btn.classList.toggle('multi', this.mode !== 'one')
     const count = this.picked().length
     btn.innerHTML =
-      (this.mode === 'one' ? '当前会话' : (this.mode === 'all' ? '全部会话' : '指定会话') + ' · ' + count) +
-      icon('chevron')
+      (this.mode === 'one'
+        ? '当前会话'
+        : {
+            all: current?.req.local ? '本地终端' : '全部 SSH',
+            visible: '当前分屏',
+            some: '指定会话',
+            group: '会话分组',
+          }[this.mode] +
+          ' · ' +
+          count) + icon('chevron')
     $<HTMLButtonElement>('#send').disabled = !count || this.sending
   }
   update() {
@@ -156,12 +275,33 @@ export class Composer {
     $('.cmd-title', el).onclick = $('[data-action=new]', el).onclick = this.manage
     $$('.chip', el).forEach(
       (button, i) =>
-        (button.onclick = () => {
-          this.history.reset()
-          this.text.value = s.commands[i].text
-          this.fit()
-          this.text.focus()
-        }),
+        (button.onclick = () =>
+          void attempt(async () => {
+            const tab = this.current()
+            const template = s.commands[i].text
+            const names = parameters(template)
+            let value = template
+            if (names.length) {
+              if (names.length > 16) throw Error('每条命令最多 16 个不同参数')
+              const ok = await modal({
+                title: s.commands[i].name,
+                icon: 'terminal',
+                accept: '填入命令栏',
+                body:
+                  `<pre class="confirm-command">${esc(template)}</pre><div class="form-grid">${names.map((n, i) => field(n, textField('', 'var' + i, '输入参数', 'required maxlength="2048"'), true)).join('')}</div>` +
+                  note('参数按原文替换。填入后先核对命令，再按回车发送。'),
+                save: (f) => {
+                  const d = new FormData(f)
+                  value = substitute(template, new Map(names.map((n, i) => [n, String(d.get('var' + i))])))
+                },
+              })
+              if (!ok || this.current() !== tab) return
+            }
+            this.history.reset()
+            this.text.value = value
+            this.fit()
+            this.text.focus()
+          })),
     )
     this.status()
   }
@@ -192,6 +332,10 @@ export class Composer {
       })
       if (!ok) return
     }
+    if (this.current() !== source || targets.some((t) => !this.eligible().includes(t)))
+      throw Error('连接状态已变化，未发送命令')
+    this.resetTargets()
+    this.status()
     const results = await Promise.allSettled(targets.map((t) => t.write(raw.replace(/\r?\n/g, '\r') + '\r')))
     const sent = new Set(
       targets.filter((_, i) => results[i].status === 'fulfilled').map((t) => historyKey(t.host, t.req.shell)),

@@ -36,6 +36,15 @@ export interface Settings {
   opacity: number
   wordPattern: string
   commands: { name: string; text: string }[]
+  startup: string
+  reconnect: boolean
+  retryCount: number
+  retrySeconds: number
+  logOutput: boolean
+  logDays: number
+  logMB: number
+  checkDaily: boolean
+  updateTrack: string
 }
 export interface Snapshot {
   hosts: Host[]
@@ -54,6 +63,7 @@ export interface Connect {
   shell?: string
   cols?: number
   rows?: number
+  recovering?: boolean
 }
 export interface Prompt {
   token: string
@@ -70,7 +80,14 @@ export interface Transfer {
   direction: 'up' | 'down'
   total: number
   done: number
-  status: 'running' | 'failed' | 'done' | 'cancelled'
+  status: 'running' | 'failed' | 'done' | 'cancelled' | 'paused'
+  rate: number
+  count: number
+  files: number
+  skipped: number
+  resumed: number
+  phase: string
+  peer: string
   error?: string
 }
 export interface Entry {
@@ -88,7 +105,7 @@ export interface Frame {
   id: string
   kind: string
   data?: string
-  meta?: Host | Prompt | Transfer
+  meta?: Host | Prompt | Transfer | { retryable: boolean }
 }
 type Runtime = {
   ClipboardGetText(): Promise<string>

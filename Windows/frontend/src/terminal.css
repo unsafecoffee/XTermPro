@@ -422,3 +422,50 @@
 #send svg {
   width: 15px;
 }
+#syncInput {
+  color: var(--muted);
+  background: var(--button);
+  min-height: 35px;
+  font-size: 13px;
+  flex: none;
+}
+#syncInput.live,
+[data-tab].sync-target {
+  color: var(--amber);
+  box-shadow: inset 0 0 0 1px var(--amber);
+}
+.batch-scopes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+}
+.batch-scopes select {
+  max-width: 240px;
+}
+.batch-total {
+  font-size: 13px;
+  color: var(--accent);
+}
+.batch .targets small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.batch .targets label {
+  overflow-wrap: anywhere;
+}
+.tab-view .ended {
+  flex-wrap: wrap;
+  max-height: 90%;
+  overflow: auto;
+}
+.tab-view .ended span {
+  flex: 1 1 110px;
+}
+@media (max-width: 1040px) {
+  #syncInput:not(.live) {
+    font-size: 0;
+    gap: 0;
+    padding: 0 9px;
+  }
+}

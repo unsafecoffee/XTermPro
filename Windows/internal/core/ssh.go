@@ -23,6 +23,47 @@ type sharedSSH struct {
 	done chan struct{}
 }
 
+// Only retry interruptions observed at the transport layer. In particular
+// don't inspect server-provided error messages for retry hints.
+type interrupted struct{ error }
+
+func (e *interrupted) Unwrap() error { return e.error }
+func isInterrupted(err error) bool {
+	var e *interrupted
+	return errors.As(err, &e)
+}
+func transportLoss(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return &interrupted{fmt.Errorf("网络连接中断 · %w", err)}
+}
+func (r *sharedSSH) heartbeat(store *Store) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.done:
+			return
+		case <-ticker.C:
+			if !store.Options().Reconnect {
+				continue
+			}
+			// A negative request reply is still a sign of life.
+			finished := make(chan struct{})
+			go func() { defer close(finished); _, _, _ = r.SendRequest("keepalive@openssh.com", true, nil) }()
+			select {
+			case <-finished:
+			case <-r.done:
+				return
+			case <-time.After(15 * time.Second):
+				_ = r.Close()
+				return
+			}
+		}
+	}
+}
+
 func shared(c *ssh.Client) *sharedSSH {
 	r := &sharedSSH{Client: c, refs: 1, pids: map[string]int{}, done: make(chan struct{})}
 	go func() { _ = c.Wait(); close(r.done) }()
@@ -57,7 +98,7 @@ func (t *endpoint) getPassword(h Host) (string, bool, error) {
 		return value, false, nil
 	}
 	can := h.Credential == ""
-	reply, err := t.ask(Prompt{Type: "password", Title: "身份验证", Hint: h.User + "@" + h.Address(), CanRemember: can, Remember: can && s.Snapshot().Settings.Remember})
+	reply, err := t.ask(Prompt{Type: "password", Title: "身份验证", Hint: h.User + "@" + h.Address(), CanRemember: can, Remember: can && s.Options().Remember})
 	if err != nil {
 		return "", false, err
 	}
@@ -106,7 +147,7 @@ func (t *endpoint) dialSSH(h Host) (*sharedSSH, Host, error) {
 	d := net.Dialer{Timeout: 12 * time.Second, KeepAlive: 30 * time.Second}
 	conn, err := d.DialContext(t.ctx, "tcp", h.Address())
 	if err != nil {
-		return nil, h, err
+		return nil, h, transportLoss(err)
 	}
 	stop := context.AfterFunc(t.ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -117,7 +158,10 @@ func (t *endpoint) dialSSH(h Host) (*sharedSSH, Host, error) {
 	cfg := &ssh.ClientConfig{User: h.User, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 		fp := ssh.FingerprintSHA256(key)
 		addr := h.Address()
-		old := t.broker.Store.Snapshot().Pins[addr]
+		store := t.broker.Store
+		store.mu.RLock()
+		old := store.data.Pins[addr]
+		store.mu.RUnlock()
 		if old != "" {
 			if old != fp {
 				return fmt.Errorf("%s 的主机密钥已改变。请向管理员核对后再到设置中移除旧指纹。新指纹 %s", addr, fp)
@@ -180,7 +224,9 @@ func (t *endpoint) dialSSH(h Host) (*sharedSSH, Host, error) {
 	// A server which required a challenge after a password attempt may have
 	// rejected that password. Only remember a simple successful password login.
 	h = t.saveLogin(h, pass, remember)
-	return shared(ssh.NewClient(connSSH, ch, req)), h, nil
+	r := shared(ssh.NewClient(connSSH, ch, req))
+	go r.heartbeat(t.broker.Store)
+	return r, h, nil
 }
 
 func (t *endpoint) connect(c Connect) error {
@@ -205,6 +251,9 @@ func (t *endpoint) connect(c Connect) error {
 		if err != nil {
 			return err
 		}
+		if c.Recovering && (h.Address() != c.Host.Address() || h.User != c.Host.User || h.Protocol != c.Host.Protocol || h.Credential != c.Host.Credential) {
+			return errors.New("会话地址或登录信息已变化，请手动连接")
+		}
 		if h.Protocol == "ftp" || h.Protocol == "ftps" {
 			return t.ftpLogin(h)
 		}
@@ -225,7 +274,7 @@ func (t *endpoint) connect(c Connect) error {
 		t.online(nil, nil, h, r, files)
 		select {
 		case <-r.done:
-			return io.EOF
+			return transportLoss(io.ErrUnexpectedEOF)
 		case <-t.ctx.Done():
 			return t.ctx.Err()
 		}
@@ -257,6 +306,9 @@ func (t *endpoint) connect(c Connect) error {
 		return err
 	}
 	sink := &shellOutput{t: t, remote: r, token: token}
+	t.mu.Lock()
+	t.host = h
+	t.mu.Unlock()
 	shell.Stdout = sink
 	shell.Stderr = sink
 	if start != "" {
@@ -269,6 +321,19 @@ func (t *endpoint) connect(c Connect) error {
 	}
 	t.online(writer, func(x, y int) error { return shell.WindowChange(y, x) }, h, r, files)
 	err = shell.Wait()
+	var missing *ssh.ExitMissingError
+	var netErr *net.OpError
+	if errors.As(err, &missing) || errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		// A channel may close with no exit status while its transport is
+		// still healthy. Wait briefly for the connection's definitive signal.
+		select {
+		case <-r.done:
+			return transportLoss(err)
+		case <-t.ctx.Done():
+			return t.ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
 	var exit *ssh.ExitError
 	if start != "" && errors.As(err, &exit) && exit.ExitStatus() == 72 {
 		return errors.New("原目录已失效，请在原标签切换目录后重试")
@@ -292,6 +357,7 @@ func (o *shellOutput) Write(buf []byte) (int, error) {
 	n := len(buf)
 	for len(buf) > 0 {
 		step := min(24<<10, len(buf))
+		o.t.record(buf[:step])
 		if !o.t.emit("output", base64.StdEncoding.EncodeToString(buf[:step]), nil) {
 			return 0, context.Canceled
 		}

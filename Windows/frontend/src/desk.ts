@@ -51,7 +51,18 @@ export class Desk {
     }
     this.paint(focus)
   }
-  render() {
+  replace(old: Tab, next: Tab, focus: boolean) {
+    const p = this.layout.find(old.id)
+    if (!p) return
+    p.tabs[p.tabs.indexOf(old.id)] = next.id
+    if (p.current === old.id) p.current = next.id
+    if (this.layout.active === old.id) this.layout.active = next.id
+    this.tabs.delete(old.id)
+    old.dispose()
+    this.tabs.set(next.id, next)
+    this.render(focus)
+  }
+  render(focus = true) {
     const { layout, root } = this
     const empty = !layout.root
     $('#welcome').hidden = !empty
@@ -71,7 +82,7 @@ export class Desk {
         }
       }
     }
-    this.paint()
+    this.paint(focus)
   }
   paint(focus = true) {
     const { layout } = this
@@ -114,6 +125,7 @@ export class Desk {
     grip.ondblclick = () => {
       node.ratio = 0.5
       split()
+      this.hooks.changed()
     }
     grip.onpointerdown = (e) => {
       if (e.button !== 0) return
@@ -124,14 +136,24 @@ export class Desk {
       const horizontal = node.axis === 'x'
       const extent = horizontal ? width : height
       const limit = Math.min(0.44, (horizontal ? 185 : 105) / extent)
+      let update = 0
       grip.onpointermove = (ev) => {
         const pos = horizontal ? ev.clientX - left : ev.clientY - top
         node.ratio = Math.min(1 - limit, Math.max(limit, pos / extent))
-        split()
+        if (!update)
+          update = requestAnimationFrame(() => {
+            update = 0
+            split()
+          })
       }
       grip.onlostpointercapture = () => {
+        if (update) {
+          cancelAnimationFrame(update)
+          split()
+        }
         grip.onpointermove = null
         grip.classList.remove('pressed')
+        this.hooks.changed()
       }
     }
     row.append(this.branch(node.a), grip, this.branch(node.b))
@@ -262,6 +284,9 @@ export class Desk {
     const abort = new AbortController(),
       opts = { signal: abort.signal }
     let dragging = false
+    let preview = 0
+    let lastX = 0,
+      lastY = 0
     const guide = document.createElement('div'),
       tag = document.createElement('div')
     guide.className = 'drop-guide'
@@ -269,6 +294,7 @@ export class Desk {
     tag.textContent = tab.title
     const finish = (e?: PointerEvent) => {
       abort.abort()
+      cancelAnimationFrame(preview)
       tag.remove()
       guide.remove()
       document.body.classList.remove('moving')
@@ -296,17 +322,23 @@ export class Desk {
           document.body.append(guide, tag)
           document.body.classList.add('moving')
         }
-        tag.style.transform = `translate3d(${e.clientX + 14}px,${e.clientY + 12}px,0)`
-        const target = this.at(e.clientX, e.clientY)
-        guide.hidden = !target
-        if (!target) return
-        const { box } = target
-        guide.classList.toggle('insert', target.index !== undefined)
-        Object.assign(guide.style, {
-          left: box.x + 'px',
-          top: box.y + 'px',
-          width: box.width + 'px',
-          height: box.height + 'px',
+        lastX = e.clientX
+        lastY = e.clientY
+        if (preview) return
+        preview = requestAnimationFrame(() => {
+          preview = 0
+          const target = this.at(lastX, lastY)
+          tag.style.transform = `translate3d(${lastX + 14}px,${lastY + 12}px,0)`
+          guide.hidden = !target
+          if (!target) return
+          const { box } = target
+          guide.classList.toggle('insert', target.index !== undefined)
+          Object.assign(guide.style, {
+            left: box.x + 'px',
+            top: box.y + 'px',
+            width: box.width + 'px',
+            height: box.height + 'px',
+          })
         })
       },
       opts,

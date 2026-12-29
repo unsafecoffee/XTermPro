@@ -17,6 +17,7 @@ import {
 } from './ui.ts'
 import { gallery, colors, imageFor, background, isLight } from './walls.ts'
 import { renderBackup } from './backup.ts'
+import { updatePanel, recoveryPanel } from './updates.ts'
 import { shellName } from './api.ts'
 
 const groups: [string, Glyph][] = [
@@ -28,6 +29,7 @@ const groups: [string, Glyph][] = [
   ['快捷键', 'keyboard'],
   ['备份与恢复', 'files'],
   ['关于', 'info'],
+  ['日志与回放', 'log'],
 ]
 export const shortcuts = [
   ['快速连接', 'Ctrl L'],
@@ -42,6 +44,7 @@ export const shortcuts = [
   ['还原字号', 'Ctrl 0'],
   ['打开设置', 'Ctrl ,'],
   ['聚焦命令输入栏', 'Ctrl Shift E'],
+  ['停止同步输入', 'Ctrl Shift Y'],
   ['输入栏按前缀翻历史', 'PageUp PageDown'],
   ['输入栏逐条翻历史', '↑ ↓'],
   ['滚动终端输出', 'Shift PageUp / PageDown'],
@@ -57,10 +60,14 @@ export function card(title: string, content: string) {
 }
 export const setting = (title: string, control: string) =>
   `<div class="setting"><span>${esc(title)}</span>${control}</div>`
+export const options = (name: string, items: (string | number)[][], v: string | number) =>
+  `<select name="${name}">${items.map(([key, label]) => `<option value="${esc(key)}" ${selected(key === v)}>${esc(label)}</option>`).join('')}</select>`
 function range(name: string, min: number, max: number, value: number, unit = '') {
   return `<div class="range"><input type="range" name="${name}" min="${min}" max="${max}" value="${value}"><output>${value}${unit}</output></div>`
 }
 type API = {
+  flush: () => Promise<void>
+  exitAfterRestore: () => void
   data: () => Snapshot
   version: string
   custom: () => string
@@ -153,7 +160,22 @@ export class Preferences {
                 '默认本地终端',
                 `<select name="shell">${['powershell', 'cmd', 'pwsh'].map((v) => `<option value="${v}" ${selected(v === s.shell)}>${shellName(v)}</option>`).join('')}</select>`,
               ) +
-              toggle('confirmClose', '关闭活动会话前确认', s.confirmClose),
+              setting(
+                '启动时',
+                options(
+                  'startup',
+                  [
+                    ['home', '打开开始页'],
+                    ['layout', '仅恢复标签和布局'],
+                    ['connect', '恢复布局并连接'],
+                  ],
+                  s.startup || 'home',
+                ),
+              ) +
+              toggle('confirmClose', '关闭活动会话前确认', s.confirmClose) +
+              note(
+                '恢复工作区会记住标签和分屏比例。只恢复布局时，点击标签内的「连接」再登录。不会重复发送命令。',
+              ),
           ) + card('背景图片', setting('终端背景', action('gallery', 'paint', '选择背景', 'secondary')))
         $('[data-action=dark]', pane).onclick = () => this.theme('dark')
         $('[data-action=light]', pane).onclick = () => this.theme('light')
@@ -195,7 +217,10 @@ export class Preferences {
           card(
             '快捷命令',
             `<div id="rows">${rows()}</div>${action('new', 'plus', '添加命令', 'secondary')}`,
-          ) + note('命令先填入输入栏，按 Enter 发送。向多台主机发送时会再次列出目标供你确认。')
+          ) +
+          note(
+            '用双花括号设置参数，例如 tail -n {{行数}} {{日志路径}}。点击快捷命令会先询问参数，核对后按 Enter 发送。',
+          )
         $('[data-action=new]', pane).onclick = () => {
           if (s.commands.length >= 50) return toast('最多添加 50 条命令')
           s.commands.push({ name: '', text: '' })
@@ -218,6 +243,32 @@ export class Preferences {
             '身份验证',
             toggle('remember', '默认记住密码', s.remember, '密码验证成功后保存，可在单次登录时取消。') +
               note('会话和密码由当前 Windows 账号保护。关闭此开关不会删除以前保存的密码。'),
+          ) +
+          card(
+            '连接中断',
+            toggle(
+              'reconnect',
+              '自动重连 SSH 和 SFTP',
+              s.reconnect,
+              '仅处理网络中断。退出终端、认证失败或指纹异常时停止。',
+            ) +
+              setting(
+                '最多重试',
+                options(
+                  'retryCount',
+                  [1, 2, 3, 5, 8, 10].map((n) => [n, n + ' 次']),
+                  s.retryCount || 3,
+                ),
+              ) +
+              setting(
+                '首次等待',
+                options(
+                  'retrySeconds',
+                  [1, 3, 5, 10, 15, 30, 60].map((n) => [n, n + ' 秒']),
+                  s.retrySeconds || 5,
+                ),
+              ) +
+              note('每次等待时间加倍，最长 5 分钟。重连会打开新终端，原进程和未完成的输入不会恢复。'),
           ) +
           card(
             '已信任的 SSH 主机',
@@ -284,10 +335,70 @@ export class Preferences {
             JSON.stringify(this.draft) !== JSON.stringify(this.api.data().settings) ||
             this.custom !== this.api.custom(),
         )
+        recoveryPanel(
+          pane,
+          () =>
+            JSON.stringify(this.draft) !== JSON.stringify(this.api.data().settings) ||
+            this.custom !== this.api.custom(),
+          this.api.flush,
+          this.api.exitAfterRestore,
+        )
+        break
+      case 8:
+        pane.innerHTML =
+          card(
+            '会话日志',
+            toggle('logOutput', '自动记录终端输出', s.logOutput, '适用于本地终端和 SSH。点击完成后生效。') +
+              note(
+                '只记录屏幕输出。回显的命令、令牌等也可能出现在日志里。日志由当前 Windows 账号加密保护，关闭开关后仍可查阅旧记录。',
+              ),
+          ) +
+          card(
+            '自动清理',
+            setting(
+              '最长保留时间',
+              options(
+                'logDays',
+                [1, 3, 7, 14, 30, 60, 90, 180, 365].map((n) => [n, n + ' 天']),
+                s.logDays || 30,
+              ),
+            ) +
+              setting(
+                '日志空间上限',
+                options(
+                  'logMB',
+                  [32, 64, 128, 256, 512, 1024, 2048, 4096].map((n) => [n, n + ' MB']),
+                  s.logMB || 256,
+                ),
+              ) +
+              note('任一上限触发时，先删除最早的日志片段。缩小上限后超出的记录会自动清理，无法恢复。'),
+          )
         break
       case 7:
         pane.innerHTML =
           `<div class="card about"><img src="/icon.png" alt=""><div><h1>XTerm Pro</h1><p>${esc(this.api.version)}　·　Windows</p></div></div>` +
+          card(
+            '应用更新',
+            `<div class="update-summary">${icon('refresh')}<div><strong data-update-message>查询 Windows 新版本</strong><small data-update-meta></small></div>${action('checkUpdate', 'refresh', '检查更新', 'primary')}</div><div data-package></div>` +
+              setting(
+                '更新渠道',
+                options(
+                  'updateTrack',
+                  [
+                    ['preview', '正式版和预览版'],
+                    ['stable', '仅正式版'],
+                  ],
+                  s.updateTrack || 'preview',
+                ),
+              ) +
+              toggle(
+                'checkDaily',
+                '每天自动检查更新',
+                s.checkDaily,
+                '每 24 小时查询一次 GitHub，只提醒，不自动下载或安装。',
+              ) +
+              note('升级只替换应用。下载并校验后自动创建本机恢复点，可在「备份与恢复」中查看。'),
+          ) +
           card(
             '运行环境',
             setting('运行库、密码保存和终端中文输出', action('check', 'monitor', '开始自检', 'secondary')) +
@@ -304,6 +415,7 @@ export class Preferences {
             '项目与许可',
             '<p>© 2026 unsafecoffee　·　MITNC-1.0</p><p>本版本使用 xterm.js、Wails、Go SSH、SFTP 和 FTP 等组件。完整声明随软件提供。</p>',
           )
+        updatePanel(pane, this.api.flush)
         const check = $<HTMLButtonElement>('[data-action=check]', pane)
         const report = $('[data-report]', pane)
         const copy = $<HTMLButtonElement>('[data-action=copyReport]', pane)
@@ -338,7 +450,11 @@ export class Preferences {
       const key = input.name
       if (key === 'commandname' || key === 'commandtext') {
         s.commands[Number(input.dataset.i)][key === 'commandname' ? 'name' : 'text'] = input.value
-      } else if (key === 'shell' || key === 'wordPattern') s[key] = input.value
+      } else if (key === 'shell' || key === 'wordPattern' || key === 'startup' || key === 'updateTrack')
+        s[key] = input.value
+      else if (key === 'retryCount' || key === 'retrySeconds' || key === 'logDays' || key === 'logMB')
+        s[key] = Number(input.value)
+      else if (key === 'reconnect' || key === 'logOutput' || key === 'checkDaily') s[key] = input.checked
       else if (key === 'size' || key === 'history' || key === 'opacity') {
         s[key] = Number(input.value)
         const val = input.nextElementSibling

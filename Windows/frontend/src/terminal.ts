@@ -35,6 +35,8 @@ type Hooks = {
   files: () => void
   zoom: (n: number) => void
   key: (ev: KeyboardEvent) => boolean
+  mirror: (text: string) => void
+  stopSync: () => void
 }
 const font = 'Cascadia Mono, Consolas, "SFMono-Regular", Menlo, "Microsoft YaHei UI", monospace'
 
@@ -44,6 +46,9 @@ export class Tab {
   cwd = ''
   fileDir = ''
   failure = ''
+  failures = 0
+  retryTimer = 0
+  readySince = 0
   unread = false
   view = document.createElement('div')
   frame = document.createElement('div')
@@ -58,6 +63,9 @@ export class Tab {
   private closed = false
   private lastSize = ''
   private pending = 0
+  private held: Uint8Array[] = []
+  private heldBytes = 0
+  private heldTimer = 0
   private drain?: Promise<void>
   private drained?: () => void
   constructor(
@@ -137,6 +145,12 @@ export class Tab {
     term.parser.registerOscHandler(6315, () => true)
     term.onData((value) => {
       if (this.state === 'ready') void attempt(() => this.write(value))
+    })
+    term.onKey(({ key, domEvent }) => {
+      if (this.state === 'ready' && !domEvent.isComposing && domEvent.keyCode !== 229) this.hooks.mirror(key)
+    })
+    this.frame.addEventListener('compositionend', (e) => {
+      if (this.state === 'ready' && e.data) this.hooks.mirror(e.data)
     })
     term.onResize(() => this.sendSize())
     term.attachCustomKeyEventHandler((e) => {
@@ -221,6 +235,8 @@ export class Tab {
     }
   }
   resize() {
+    if (this.view.hidden || this.closed || !this.fit) return
+    this.flushOutput()
     cancelAnimationFrame(this.nextFit)
     this.nextFit = requestAnimationFrame(() => {
       if (!this.view.hidden && this.frame.clientWidth > 45 && this.frame.clientHeight > 30 && !this.closed)
@@ -245,27 +261,71 @@ export class Tab {
   ready(h: Host) {
     this.host = h
     this.state = 'ready'
+    this.readySince = Date.now()
     this.sendSize()
   }
   output(data: string) {
     if (this.closed || !this.term) return
-    const str = atob(data)
-    const bytes = new Uint8Array(str.length)
-    for (let i = 0; i < str.length; i++) bytes[i] = str.charCodeAt(i)
+    let bytes: Uint8Array
+    const decoder = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64
+    if (decoder) bytes = decoder(data)
+    else {
+      const str = atob(data)
+      bytes = new Uint8Array(str.length)
+      for (let i = 0; i < str.length; i++) bytes[i] = str.charCodeAt(i)
+    }
     this.pending += bytes.length
-    this.term.write(bytes, () => {
-      this.pending -= bytes.length
+    // Only buffer hidden terminals. Bytes count toward backpressure from the
+    // instant they arrive, and visibility changes preserve wire order.
+    if (
+      bytes.length < 8192 &&
+      (this.view.hidden ||
+        !this.view.isConnected ||
+        document.hidden ||
+        $('#sessionView').hidden ||
+        !$('#settings').hidden)
+    ) {
+      this.held.push(bytes)
+      this.heldBytes += bytes.length
+      if (this.heldBytes >= 16 * 1024 || this.held.length >= 64) this.flushOutput()
+      else if (!this.heldTimer) this.heldTimer = window.setTimeout(() => this.flushOutput(), 24)
+    } else {
+      this.flushOutput()
+      this.parse(bytes)
+    }
+    if (this.pending > 512 * 1024 && !this.drain)
+      this.drain = new Promise((resolve) => {
+        this.drained = resolve
+      })
+    return this.drain
+  }
+  private flushOutput() {
+    if (!this.heldBytes) return
+    clearTimeout(this.heldTimer)
+    this.heldTimer = 0
+    let joined = this.held[0]
+    if (this.held.length > 1) {
+      joined = new Uint8Array(this.heldBytes)
+      let pos = 0
+      for (const bytes of this.held) {
+        joined.set(bytes, pos)
+        pos += bytes.length
+      }
+    }
+    this.held.length = 0
+    this.heldBytes = 0
+    this.parse(joined)
+  }
+  private parse(bytes: Uint8Array) {
+    const count = bytes.length
+    this.term!.write(bytes, () => {
+      this.pending -= count
       if (this.pending < 128 * 1024) {
         this.drained?.()
         this.drained = undefined
         this.drain = undefined
       }
     })
-    if (this.pending > 512 * 1024 && !this.drain)
-      this.drain = new Promise((resolve) => {
-        this.drained = resolve
-      })
-    return this.drain
   }
   write(text: string) {
     const next = this.sending.then(() => {
@@ -280,6 +340,7 @@ export class Tab {
     if (value) await window.runtime.ClipboardSetText(value)
   }
   async paste(text?: string) {
+    this.hooks.stopSync()
     if (this.state !== 'ready' || !this.term) return
     const value = text ?? (await window.runtime.ClipboardGetText())
     if (!value) return
@@ -325,8 +386,10 @@ export class Tab {
     this.searchBox.hidden = false
     $<HTMLInputElement>('input', this.searchBox).select()
   }
-  end(reason: string, retry: () => void) {
+  end(reason: string, retry: () => void, cancel?: () => void, label = '重新连接') {
     if (this.closed) return
+    this.flushOutput()
+    this.view.querySelector('.ended')?.remove()
     this.state = 'ended'
     this.failure = reason
     const banner = document.createElement('div')
@@ -334,10 +397,18 @@ export class Tab {
     banner.innerHTML = `${icon(reason ? 'alert' : 'info')}<span></span><button>${icon('refresh')}重新连接</button>`
     $('span', banner).textContent = reason || '会话已结束'
     $('button', banner).onclick = retry
+    $('button', banner).textContent = label
+    if (cancel) {
+      const btn = document.createElement('button')
+      btn.textContent = '停止重试'
+      btn.onclick = cancel
+      banner.append(btn)
+    }
     this.view.append(banner)
   }
   snapshot() {
     if (!this.term) return ''
+    this.flushOutput()
     const buf = this.term.buffer.active,
       rows: string[] = []
     for (let i = 0; i < buf.length; i++) {
@@ -349,6 +420,10 @@ export class Tab {
   }
   dispose() {
     this.closed = true
+    clearTimeout(this.heldTimer)
+    this.held.length = 0
+    this.heldBytes = 0
+    clearTimeout(this.retryTimer)
     this.drained?.()
     this.observer?.disconnect()
     cancelAnimationFrame(this.nextFit)

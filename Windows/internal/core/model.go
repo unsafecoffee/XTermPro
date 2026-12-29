@@ -15,7 +15,7 @@ import (
 	"unicode"
 )
 
-const Version = "2.0.0-preview.2"
+const Version = "2.0.0-preview.3"
 
 func newID() string {
 	var b [16]byte
@@ -41,6 +41,15 @@ type Settings struct {
 	Opacity      int       `json:"opacity"`
 	WordPattern  string    `json:"wordPattern"`
 	Commands     []Command `json:"commands"`
+	Startup      string    `json:"startup"`
+	Reconnect    bool      `json:"reconnect"`
+	RetryCount   int       `json:"retryCount"`
+	RetrySeconds int       `json:"retrySeconds"`
+	LogOutput    bool      `json:"logOutput"`
+	LogDays      int       `json:"logDays"`
+	LogMB        int       `json:"logMB"`
+	CheckDaily   bool      `json:"checkDaily"`
+	UpdateTrack  string    `json:"updateTrack"`
 }
 
 func defaults() Settings {
@@ -49,6 +58,13 @@ func defaults() Settings {
 }
 
 func (s Settings) validate() error {
+	// Zero values preserve Preview 2 preferences and portable archives.
+	if (s.Startup != "" && s.Startup != "home" && s.Startup != "layout" && s.Startup != "connect") ||
+		(s.UpdateTrack != "" && s.UpdateTrack != "stable" && s.UpdateTrack != "preview") ||
+		s.RetryCount < 0 || s.RetryCount > 10 || s.RetrySeconds < 0 || s.RetrySeconds > 300 ||
+		s.LogDays < 0 || s.LogDays > 365 || s.LogMB < 0 || s.LogMB > 4096 {
+		return errors.New("请检查启动方式、重连、日志和更新设置")
+	}
 	if (s.Theme != "dark" && s.Theme != "light") || (s.Shell != "powershell" && s.Shell != "cmd" && s.Shell != "pwsh") || s.Size < 9 || s.Size > 40 || s.History < 500 || s.History > 50000 || s.Opacity < 0 || s.Opacity > 100 || len(s.WordPattern) > 256 || len(s.Commands) > 50 || len(s.Wallpaper) > 32 || strings.Trim(s.Wallpaper, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
 		return errors.New("设置值超出可用范围")
 	}

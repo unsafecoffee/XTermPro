@@ -2,6 +2,7 @@ import { chromium, firefox } from 'playwright'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import net from 'node:net'
 import { execFileSync } from 'node:child_process'
 const { XTP_UI_URL: url, XTP_UI_TOKEN: token, XTP_UI_DIR: dir } = process.env
 assert.ok(url?.startsWith('http://127.0.0.1:') && dir && token)
@@ -89,6 +90,27 @@ const shot = async (name) => {
   if (process.env.XTP_NO_SHOTS !== '1')
     await page.screenshot({ path: path.join(screenshots, name + '.png'), timeout: 5000 })
 }
+// Drop the transport from outside the client. Keep the same test host,
+// fingerprint and account so the next login exercises the real retry path.
+const labLinks = new Set()
+const dropLab = () => {
+  for (const socket of labLinks) socket.destroy()
+}
+let labPort
+const relay = net.createServer((client) => {
+  const server = net.connect(labPort, '127.0.0.1')
+  const stop = () => {
+    labLinks.delete(client)
+    client.destroy()
+    server.destroy()
+  }
+  labLinks.add(client)
+  for (const s of [client, server]) {
+    s.on('error', stop)
+    s.on('close', stop)
+  }
+  client.pipe(server).pipe(client)
+})
 try {
   await page.goto(url)
   await $('body.ready').waitFor()
@@ -192,8 +214,21 @@ try {
   await shot('03-settings')
   await page.getByRole('button', { name: '原神' }).click()
   await $('[data-wall=liyue]').click()
+  await $('.settings-nav [data-action="8"]').click()
+  await $('[name=logOutput]').check()
   await $('.settings-nav [data-action="7"]').click()
   const copyReport = $('[data-action=copyReport]')
+  await $('[data-action=checkUpdate]').click()
+  await $('[data-action=downloadUpdate]').click()
+  await $('dialog [type=submit]').click()
+  await $('[data-action=installUpdate]').waitFor()
+  assert.match(await $('[data-update-message]').innerText(), /已校验/)
+  await $('.settings-nav [data-action="6"]').click()
+  await $('[data-action=listPoints]').click()
+  await $('.point-row').first().waitFor()
+  assert.match(await $('.point-row').first().innerText(), /2\.0\.1/)
+  await $('.settings-nav [data-action="7"]').click()
+  console.log('Passed simulated release UI, package integrity and recovery point lookup')
   assert.equal(await copyReport.isVisible(), false)
   await $('[data-action=check]').click()
   await copyReport.waitFor()
@@ -214,6 +249,7 @@ try {
     await $('[data-tab][data-state=ready]').nth(n).waitFor()
   }
   const drag = async (source, dest, fx, fy) => {
+    await source.scrollIntoViewIfNeeded()
     const start = await source.boundingBox(),
       end = await dest.boundingBox()
     await page.mouse.move(start.x + start.width * 0.36, start.y + start.height * 0.5)
@@ -288,6 +324,25 @@ try {
   await $('dialog [type=submit]').click()
   await wait(220)
   for (const term of await terms().all()) assert.match(await term.innerText(), /broadcast-ok/)
+  assert.equal(await $('#scope').innerText(), '当前会话')
+  await $('#syncInput').click()
+  await $('input[value=visible]').check()
+  assert.equal(await $('.batch [name=id]:checked').count(), 3)
+  await btn('开始同步').click()
+  await page.keyboard.type('echo synced-all')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.xterm-rows')].filter((el) => el.innerText.includes('synced-all'))
+        .length === 3,
+  )
+  await page.keyboard.press('Control+Shift+y')
+  assert.equal(await $('#syncInput').getAttribute('aria-pressed'), 'false')
+  await page.keyboard.type('echo only-one')
+  await page.keyboard.press('Enter')
+  await wait(220)
+  assert.equal((await terms().allInnerTexts()).filter((text) => text.includes('only-one')).length, 1)
+  console.log('Passed keyboard fan-out and one-shot batch reset')
   await $('[data-tab] [data-action=close]').first().click()
   await $('dialog [name=remember]').check()
   await $('dialog [type=submit]').click()
@@ -304,6 +359,10 @@ try {
   await $('[data-tab] [data-action=close]').first().click()
   await $('#welcome').waitFor()
   console.log('Passed drag-to-end, nested dock, focus, batch and close')
+  if (process.env.XTP_STRESS === '1' && engine === chromium) {
+    const { loadTest } = await import('./load.mjs')
+    await loadTest(page, addLocal, drag)
+  }
   await $('#alerts .toast').first().waitFor({ state: 'detached' })
   await $('#theme').click()
   await $('html[data-theme=light]').waitFor()
@@ -319,12 +378,17 @@ try {
   await $('.settings-nav [data-action="2"]').click()
   await page.getByRole('button', { name: '原神' }).click()
   await $('[data-wall=liyue]').click()
+  await $('.settings-nav [data-action="8"]').click()
+  assert.equal(await $('[name=logOutput]').isChecked(), false)
+  await $('[name=logOutput]').check()
   await $('.settings-body [data-action=done]').click()
   await $('#settings').waitFor({ state: 'hidden' })
   assert.ok((await $('html').getAttribute('style')).includes('liyue'))
   if (process.env.XTP_LAB_PY) {
     const read = (file) => fs.readFile(path.join(dir, file), 'utf8')
-    const port = await read('port')
+    labPort = Number(await read('port'))
+    await new Promise((resolve, reject) => relay.once('error', reject).listen(0, '127.0.0.1', resolve))
+    const port = relay.address().port
     await $('#addr').fill('tester@127.0.0.1:' + port)
     await $('#addr').press('Enter')
     await $('dialog').waitFor()
@@ -351,6 +415,29 @@ try {
     await $('.file-row').filter({ hasText: 'UI upload.txt' }).locator('[data-action=download]').click()
     await wait(450)
     assert.equal(await read('download-UI upload.txt'), 'hello 你好')
+    const uploaded = $('.file-row').filter({ hasText: 'UI upload.txt' })
+    await uploaded.locator('[data-action=open]').dblclick()
+    assert.equal(await $('#editor').inputValue(), 'hello 你好')
+    await $('#editor').fill('已修改\n<script>保留为原文</script>')
+    await shot('11-editor')
+    await $('#editor').press('Control+s')
+    await $('#editor').waitFor({ state: 'hidden' })
+    assert.equal(await read('remote/UI upload.txt'), '已修改\n<script>保留为原文</script>')
+    await uploaded.locator('[data-action=edit]').click()
+    await $('#editor').fill('discard')
+    await $('#editor').press('Escape')
+    await $('dialog').last().locator('[type=submit]').click()
+    await $('#editor').waitFor({ state: 'hidden' })
+    assert.equal(await read('remote/UI upload.txt'), '已修改\n<script>保留为原文</script>')
+    await $('#transfer [data-action=uploadFolder]').click()
+    const folder = $('.file-row').filter({ hasText: 'UI 文件夹' })
+    await folder.locator('[data-action=download]').click()
+    await $('.job[data-state=done]').nth(3).waitFor()
+    assert.equal(await read('UI 接收/UI 文件夹/嵌套文件.txt'), 'Hello folder')
+    await $('#transfer [data-action=distribute]').click()
+    assert.equal(await $('.destinations input').count(), 1)
+    await $('dialog header [data-action=dismiss]').click()
+    console.log('Passed remote editor save, discard, folder transfer and deduplicated targets')
     await $('#alerts .toast').first().waitFor({ state: 'detached' })
     await shot('07-files')
     await $('#nav [data-action=sessionView]').click()
@@ -370,6 +457,25 @@ try {
     assert.match(await $('.metric').first().innerText(), /\d+\.\d%/)
     await $('#nav [data-action=logs]').click()
     assert.match(await $('.log-text').innerText(), /tester@lab/)
+    await $('#logs [data-action=archive]').click()
+    await $('.clip-row').first().waitFor()
+    await $('.archive-search [name=name]').fill('tester')
+    await $('.archive-search [name=text]').fill('tester@lab')
+    await $('.archive-search [type=submit]').click()
+    await $('.clip-row').filter({ hasText: '匹配于' }).first().waitFor()
+    await $('.clip-row [data-action=replay]').first().click()
+    await page.waitForFunction(() =>
+      document.querySelector('.movie-host .xterm-rows')?.innerText.includes('tester@lab'),
+    )
+    await $('[data-action=replayStart]').click()
+    await $('.play-controls select').selectOption('4')
+    await wait(500)
+    await shot('12-playback')
+    await $('dialog footer [type=submit]').click()
+    await $('.clip-row [data-action=remove]').first().click()
+    await $('dialog footer [type=submit]').click()
+    await $('.archive-search [type=submit]:enabled').waitFor()
+    console.log('Passed encrypted archive, keyword lookup, replay and removal')
     await $('#nav [data-action=sessionView]').click()
     await $('[data-tab] [data-action=close]').first().click()
     await $('[data-tab] [data-action=close]').first().click()
@@ -396,11 +502,11 @@ try {
   await page.getByRole('menuitem', { name: '导入服务器 CSV' }).click()
   await $('dialog [type=submit]').click()
   await $('.group-title').first().waitFor()
-  assert.equal(await $('.group-title').count(), 20)
+  assert.equal(await $('.group-title').count(), 40)
   await $('#query').fill('server-299.')
   assert.equal(await $('.host').count(), 1)
   await $('#query').fill('')
-  assert.ok((await $('.host').count()) >= 500)
+  assert.ok((await $('.host').count()) >= 1000)
   const timings = await page.evaluate(() => {
     const q = document.querySelector('#query')
     const times = []
@@ -415,7 +521,7 @@ try {
     }
     return times
   })
-  console.log('500-session list, filter and reset (ms)', timings.join(', '))
+  console.log('1000-session list, filter and reset (ms)', timings.join(', '))
   if (process.env.XTP_MAC_FIXTURES) {
     const openMac = async () => {
       await $('#library').click()
@@ -522,6 +628,76 @@ try {
   console.log(
     'Passed encrypted export, incorrect password, preview cancellation, duplicate-safe restore and live connection',
   )
+  await addLocal()
+  await $('#nav [data-action=settings]').click()
+  await $('select[name=startup]').selectOption('layout')
+  await $('.settings-nav [data-action="3"]').click()
+  await $('.settings-pane [data-action=new]').click()
+  await $('[name=commandname]').last().fill('参数测试')
+  await $('[name=commandtext]').last().fill('echo {{内容}}')
+  await $('.settings-nav [data-action="4"]').click()
+  await $('[name=reconnect]').check()
+  await $('[name=retrySeconds]').selectOption('1')
+  await btn('完成').click()
+  await btn('参数测试').click()
+  await $('dialog [name=var0]').fill('试用')
+  await btn('填入命令栏').click()
+  assert.equal(await command.inputValue(), 'echo 试用')
+  await command.fill('')
+  if (process.env.XTP_LAB_PY) {
+    await $('#scope').click()
+    assert.equal(await $('.targets [name=id]').count(), 1)
+    await btn('取消').click()
+    await drag(focusTab(1), $('.pane-body'), 0.95, 0.5)
+    assert.equal(await $('.pane').count(), 2)
+  }
+  await wait(650)
+  await page.reload()
+  await $('body.ready').waitFor()
+  assert.equal(await $('[data-tab]').count(), process.env.XTP_LAB_PY ? 2 : 1)
+  assert.equal(await $('.pane').count(), process.env.XTP_LAB_PY ? 2 : 1)
+  assert.equal(await $('[data-tab][data-state=ready]').count(), 0)
+  assert.equal(await $('#syncInput').getAttribute('aria-pressed'), 'false')
+  assert.equal(await command.inputValue(), '')
+  console.log('Passed command parameters, local/SSH separation and offline workspace recovery')
+  await $('#nav [data-action=settings]').click()
+  await $('.settings-nav [data-action="0"]').click()
+  await $('select[name=startup]').selectOption('connect')
+  await btn('完成').click()
+  await wait(400)
+  await page.reload()
+  await $('body.ready').waitFor()
+  const readyTabs = $('[data-tab][data-state=ready]')
+  await readyTabs.nth(process.env.XTP_LAB_PY ? 1 : 0).waitFor()
+  assert.equal(await $('dialog').count(), 0)
+  if (process.env.XTP_LAB_PY) {
+    const sshTab = $('[data-tab]').filter({ hasText: '127.0.0.1' })
+    const before = await sshTab.getAttribute('data-tab')
+    await sshTab.click()
+    await command.fill('echo do-not-replay')
+    await command.press('Enter')
+    await page.waitForFunction(() => document.body.innerText.includes('reply: echo do-not-replay'))
+    dropLab()
+    await btn('停止重试').waitFor()
+    await readyTabs.nth(1).waitFor()
+    assert.notEqual(await sshTab.getAttribute('data-tab'), before)
+    assert.equal(await $('.pane').count(), 2)
+    assert.equal(await $('dialog').count(), 0)
+    await sshTab.click()
+    await command.fill('echo after-recovery')
+    await command.press('Enter')
+    await page.waitForFunction(() => document.body.innerText.includes('reply: echo after-recovery'))
+    assert.ok(!(await $('body').innerText()).includes('do-not-replay'))
+    dropLab()
+    await btn('停止重试').click()
+    await wait(1300)
+    assert.equal(await readyTabs.count(), 1)
+    assert.equal(labLinks.size, 0)
+    console.log(
+      'Passed live SSH loss, automatic reconnection in place, no command replay, explicit retry cancellation',
+    )
+  }
+  console.log('Passed opt-in startup connections')
   assert.deepEqual(errors, [])
   console.log('Desktop smoke passed')
 } catch (e) {
@@ -530,5 +706,7 @@ try {
   console.error((await $('body').innerText()).slice(-700))
   throw e
 } finally {
+  dropLab()
+  if (relay.listening) relay.close()
   await browser.close()
 }

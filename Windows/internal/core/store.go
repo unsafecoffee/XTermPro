@@ -31,11 +31,13 @@ type state struct {
 }
 
 type Store struct {
-	mu       sync.RWMutex
-	file     string
-	p        Protector
-	data     state
-	revision uint64
+	recoveryMu sync.Mutex
+	layoutMu   sync.Mutex
+	mu         sync.RWMutex
+	file       string
+	p          Protector
+	data       state
+	revision   uint64
 }
 
 const maxStore = 32 << 20
@@ -86,6 +88,15 @@ func (s *Store) Snapshot() Snapshot {
 	return s.data.Snapshot.clone()
 }
 
+// Avoid cloning thousands of host records to read a single preference.
+func (s *Store) Options() Settings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	v := s.data.Settings
+	v.Commands = slices.Clone(v.Commands)
+	return v
+}
+
 // Apply to a private copy so a failed disk write cannot change the active vault.
 func (s *Store) change(apply func(*state) error) error {
 	return s.changeWithImage(nil, apply)
@@ -96,6 +107,9 @@ func (s *Store) change(apply func(*state) error) error {
 func (s *Store) changeWithImage(photo []byte, apply func(*state) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.commitLocked(photo, apply)
+}
+func (s *Store) commitLocked(photo []byte, apply func(*state) error) error {
 	next := state{Snapshot: s.data.Snapshot.clone(), Secrets: maps.Clone(s.data.Secrets), AlternateImage: s.data.AlternateImage}
 	if err := apply(&next); err != nil {
 		return err

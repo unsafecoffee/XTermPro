@@ -119,6 +119,7 @@ func (a *Desktop) handleBackup(op string, r request) (any, error) {
 		}
 		if r.WithSettings {
 			a.pending = nil
+			a.engine.Logs.Configure()
 		}
 		d.reset()
 		return nil, nil

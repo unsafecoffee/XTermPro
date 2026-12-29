@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -20,16 +20,17 @@ type Frame struct {
 }
 
 type Connect struct {
-	ID        string `json:"id"`
-	Profile   string `json:"profile"`
-	From      string `json:"from"`
-	Directory string `json:"directory"`
-	Host      Host   `json:"host"`
-	Choice    string `json:"choice"`
-	Shell     string `json:"shell"`
-	Local     bool   `json:"local"`
-	Cols      int    `json:"cols"`
-	Rows      int    `json:"rows"`
+	ID         string `json:"id"`
+	Profile    string `json:"profile"`
+	From       string `json:"from"`
+	Directory  string `json:"directory"`
+	Host       Host   `json:"host"`
+	Choice     string `json:"choice"`
+	Shell      string `json:"shell"`
+	Local      bool   `json:"local"`
+	Cols       int    `json:"cols"`
+	Rows       int    `json:"rows"`
+	Recovering bool   `json:"recovering"`
 }
 
 type Reply struct {
@@ -70,6 +71,7 @@ type pending struct {
 }
 
 type Broker struct {
+	Logs     *Recordings
 	tlsRoots *x509.CertPool // nil uses the system trust store
 	ctx      context.Context
 	stop     context.CancelFunc
@@ -78,13 +80,15 @@ type Broker struct {
 	tabs     map[string]*endpoint
 	prompts  map[string]pending
 	jobs     map[string]*job
+	retries  map[string]*copyPlan
+	slots    chan struct{}
 	frames   chan Frame
 	workers  sync.WaitGroup
 }
 
 func NewBroker(s *Store) *Broker {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Broker{ctx: ctx, stop: cancel, Store: s, tabs: map[string]*endpoint{}, prompts: map[string]pending{}, jobs: map[string]*job{}, frames: make(chan Frame, 96)}
+	return &Broker{ctx: ctx, stop: cancel, Store: s, Logs: newRecordings(s), tabs: map[string]*endpoint{}, prompts: map[string]pending{}, jobs: map[string]*job{}, retries: map[string]*copyPlan{}, slots: make(chan struct{}, 4), frames: make(chan Frame, 96)}
 }
 
 // The bounded channel provides backpressure when WebView2 is rendering a
@@ -192,7 +196,8 @@ func (b *Broker) Start(c Connect) error {
 				msg = err.Error()
 			}
 		}
-		t.emit("end", msg, nil)
+		b.Logs.finish(t.id)
+		t.emit("end", msg, map[string]bool{"retryable": !c.Local && t.ctx.Err() == nil && isInterrupted(err)})
 		b.mu.Lock()
 		if b.tabs[t.id] == t {
 			delete(b.tabs, t.id)
@@ -231,6 +236,7 @@ func (b *Broker) Shutdown() {
 	case <-done:
 	case <-time.After(3 * time.Second):
 	}
+	b.Logs.close()
 }
 
 func (t *endpoint) online(w io.Writer, resize func(int, int) error, h Host, r *sharedSSH, f *files) {
@@ -309,6 +315,7 @@ func (t *endpoint) pump(reader io.Reader) {
 	for {
 		n, err := reader.Read(buf)
 		if n > 0 && t.ctx.Err() == nil {
+			t.record(buf[:n])
 			t.emit("output", base64.StdEncoding.EncodeToString(buf[:n]), nil)
 		}
 		if err != nil {
@@ -317,7 +324,12 @@ func (t *endpoint) pump(reader io.Reader) {
 	}
 }
 func (t *endpoint) resolve(c Connect) (Host, error) {
-	d := t.broker.Store.Snapshot()
+	// Store changes swap immutable snapshots. Login only reads the current
+	// one, avoiding a copy of the entire inventory for each restored tab.
+	store := t.broker.Store
+	store.mu.RLock()
+	d := store.data.Snapshot
+	store.mu.RUnlock()
 	if c.Profile != "" {
 		h, ok := d.host(c.Profile)
 		if !ok {
@@ -345,11 +357,19 @@ func (t *endpoint) resolve(c Connect) (Host, error) {
 	if c.Choice == "" {
 		// Quick connect can reuse an existing explicit login, but never guesses
 		// among different accounts at the same endpoint.
-		matches := slices.DeleteFunc(d.Hosts, func(x Host) bool {
-			return x.Address() != h.Address() || x.Protocol != h.Protocol || (h.User != "" && x.User != h.User)
-		})
-		if len(matches) == 1 {
-			return t.resolve(Connect{Profile: matches[0].ID})
+		match := ""
+		for _, x := range d.Hosts {
+			if x.Port != h.Port || x.Protocol != h.Protocol || !strings.EqualFold(x.Host, h.Host) || (h.User != "" && x.User != h.User) {
+				continue
+			}
+			if match != "" {
+				match = ""
+				break
+			}
+			match = x.ID
+		}
+		if match != "" {
+			return t.resolve(Connect{Profile: match})
 		}
 		v, confirm := matchCredential(d.Credentials, h)
 		if v.ID != "" && confirm {

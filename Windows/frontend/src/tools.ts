@@ -1,6 +1,9 @@
 import { call, bytes, errText, type Directory, type Transfer } from './api.ts'
 import { action, esc, icon, toast, tool, $, $$, modal, field, textField, selected, attempt } from './ui.ts'
 import type { Tab } from './terminal.ts'
+import { conflictMenu, distribute, editRemote, peer, jobContent } from './transfers.ts'
+import { confirmBox } from './ui.ts'
+import { recordings } from './recordings.ts'
 
 export type Page = 'sessionView' | 'transfer' | 'monitor' | 'logs'
 type ToolHooks = {
@@ -10,6 +13,7 @@ type ToolHooks = {
   open: () => void
   terminal: (id: string) => void
   status: () => void
+  logSettings: () => void
 }
 
 export class Panels {
@@ -21,6 +25,8 @@ export class Panels {
   private ticker = 0
   private cpu = new Map<string, number[]>()
   private fileList?: Directory
+  private conflict = 'rename'
+  private refreshJobs = 0
   constructor(private hooks: ToolHooks) {
     window.runtime.OnFileDrop((x, y, paths) => {
       if ($('dialog[open]') || !$('#settings').hidden) return
@@ -68,10 +74,17 @@ export class Panels {
   }
   exited(id: string) {
     this.cpu.delete(id)
-    for (const job of this.transfers.values())
-      if (job.session === id && job.status === 'running') job.status = 'cancelled'
     if (this.hooks.page() === 'transfer' && this.activeFile === id) this.files()
     if (this.hooks.page() === 'monitor' && this.monitorID === id) this.monitor()
+  }
+  connected(t: Tab) {
+    if (
+      this.hooks.page() === 'transfer' &&
+      (!this.tab(this.activeFile) || this.tab(this.activeFile)?.state !== 'ready')
+    ) {
+      this.activeFile = t.id
+      this.files()
+    }
   }
   private files() {
     const page = $('#transfer')
@@ -80,17 +93,23 @@ export class Panels {
     this.fileList = undefined
     if (!t) {
       this.empty(page, '文件传输', '选择已连接的 SSH 会话，或新建 SFTP、FTP、FTPS 连接。')
+      page.insertAdjacentHTML('beforeend', '<div id="jobs"></div>')
+      this.jobs()
       return
     }
     this.activeFile = t.id
     const proto = t.host.protocol === 'ssh' ? 'sftp' : t.host.protocol
     page.innerHTML = `<div class="page-head"><h2>文件传输</h2><em>${proto.toUpperCase()}</em>${this.picker(tabs, t.id)}
-      <span class="stretch"></span>${action('upload', 'upload', '上传文件', 'primary')}</div>
+      <span class="stretch"></span>${action('distribute', 'send', '多机分发')}${action('uploadFolder', 'folderUp', '上传目录')}${action('upload', 'upload', '上传文件', 'primary')}</div>
       <form class="path-bar">${tool('up', 'back', '上级目录')}${tool('home', 'closed', '登录目录')}
         <input id="path" aria-label="远端目录" spellcheck="false" autocomplete="off" placeholder="输入绝对路径后按 Enter">
         ${tool('cwd', 'terminal', '跟随终端目录')}${tool('refresh', 'refresh', '刷新')}${tool('folder', 'addFolder', '新建目录')}</form>
       <div class="remote-grid"></div>
-      <div class="transfer-status"></div><div id="jobs"></div>`
+      <div class="transfer-status"><span id="fileCount"></span><span>双击编辑文本 · 支持拖入目录</span>${conflictMenu(this.conflict)}</div><div id="jobs"></div>`
+    const conflict = $<HTMLSelectElement>('select[name=conflict]', page)
+    conflict.onchange = () => {
+      this.conflict = conflict.value
+    }
     $<HTMLSelectElement>('select', page).onchange = (e) => {
       this.activeFile = (e.target as HTMLSelectElement).value
       this.files()
@@ -108,6 +127,10 @@ export class Panels {
     follow.onclick = () => void this.list(t, '', 'follow')
     $('[data-action=refresh]', page).onclick = () => go(t.fileDir)
     $('[data-action=upload]', page).onclick = () => void attempt(() => this.upload(t))
+    $('[data-action=uploadFolder]', page).onclick = () =>
+      void attempt(() => this.upload(t, undefined, false, 'folder'))
+    $('[data-action=distribute]', page).onclick = () =>
+      void attempt(() => distribute(this.remotes(), t, this.conflict))
     $('[data-action=folder]', page).onclick = () => void attempt(() => this.change(t))
     this.jobs()
     void this.list(t, t.fileDir, !t.fileDir && t.host.protocol === 'ssh' ? 'initial' : 'explicit')
@@ -146,7 +169,7 @@ export class Panels {
           html += `<div class="file-line file-row" data-index="${i}">
           <button data-action="open" title="${esc(entry.name)}">${icon(entry.dir ? 'folder' : entry.link ? 'move' : 'file')}<span>${esc(entry.name)}</span></button>
           <span>${entry.dir ? '—' : bytes(entry.size)}</span><span>${entry.modified > 0 ? new Date(entry.modified).toLocaleString('zh-CN', { hour12: false }) : '—'}</span>
-          <div>${tool('rename', 'edit', '重命名')}${entry.dir ? tool('open', 'open', '打开目录') : tool('download', 'down', '下载到本机')}</div></div>`
+          <div>${tool('rename', 'move', '重命名')}${entry.link ? '' : (entry.dir ? tool('open', 'open', '打开目录') : tool('edit', 'edit', '编辑文本')) + tool('download', 'down', entry.dir ? '下载整个目录' : '下载到本机')}</div></div>`
         }
         entries.insertAdjacentHTML('beforeend', html)
       }
@@ -156,20 +179,50 @@ export class Panels {
       root.onscroll = () => {
         if (root.scrollTop + root.clientHeight > root.scrollHeight - 220 && index < rows.length) more()
       }
+      const edit = async (name: string) => {
+        if ((await editRemote(t, name)) && k === this.refreshID) await this.list(t, dir || value.path)
+      }
+      entries.ondblclick = (e) => {
+        const el = (e.target as HTMLElement).closest<HTMLElement>('button[data-action=open]')
+        if (!el) return
+        const file = rows[Number(el.closest<HTMLElement>('[data-index]')!.dataset.index)]
+        if (!file.dir && !file.link) void attempt(() => edit(file.name))
+      }
       entries.onclick = (e) => {
         const el = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')
         if (!el) return
         const file = rows[Number(el.closest<HTMLElement>('[data-index]')!.dataset.index)]
         if (el.dataset.action === 'rename') void attempt(() => this.change(t, file.name))
+        else if (file.link) toast('链接不会被自动跟随，请使用实际路径')
+        else if (el.dataset.action === 'download')
+          void attempt(async () => {
+            if (
+              this.conflict === 'replace' &&
+              !(await confirmBox(
+                '覆盖本地同名文件？',
+                '下载结束并通过校验后会替换同名文件。目录中的其他文件会保留。',
+                '继续',
+                true,
+              ))
+            )
+              return
+            await call('download', {
+              id: t.id,
+              dir: value.path,
+              name: file.name,
+              kind: file.dir ? 'folder' : 'file',
+              conflict: this.conflict,
+            })
+          })
         else if (file.dir) void this.list(t, (t.fileDir === '/' ? '' : t.fileDir) + '/' + file.name)
-        else void attempt(() => call('download', { id: t.id, dir: t.fileDir, name: file.name }))
+        else if (el.dataset.action === 'edit' || e.detail === 0) void attempt(() => edit(file.name))
       }
-      $('.transfer-status').innerHTML = `<span>${rows.length} 项</span><span>拖入文件即可上传</span>`
+      $('#fileCount').textContent = `${rows.length} 项`
     } catch (e) {
       if (k !== this.refreshID) return
       root.textContent = ''
       root.innerHTML = `<div class="loading red">${esc(errText(e))}</div>`
-      $('.transfer-status').textContent = '目录不可用，请检查路径和访问权限。'
+      $('#fileCount').textContent = '目录不可用，请检查路径和访问权限。'
     }
   }
   private async change(t: Tab, name = '') {
@@ -188,7 +241,7 @@ export class Panels {
     )
       await this.list(t, dir)
   }
-  private async upload(t: Tab, paths?: string[], onTerm = false) {
+  private async upload(t: Tab, paths?: string[], onTerm = false, kind = 'files') {
     if (t.req.local || t.state !== 'ready') throw Error('请先打开一个远程会话')
     if (!onTerm && !this.fileList) throw Error('请先打开一个可用目录')
     let dir = t.fileDir
@@ -197,39 +250,72 @@ export class Panels {
     }
     if (!dir) dir = (await call<Directory>('list', { id: t.id, dir: '' })).path
     // Dropped files are confirmed once, by the native host dialog.
-    await call('upload', { id: t.id, dir, paths })
+    await call('upload', { id: t.id, dir, paths, kind, conflict: onTerm ? 'rename' : this.conflict })
   }
   progress(j: Transfer) {
+    const before = this.transfers.get(j.id)
     this.transfers.set(j.id, j)
-    if (this.transfers.size > 100) {
-      const first = [...this.transfers.values()].find((v) => v.status !== 'running')
-      if (first) this.transfers.delete(first.id)
-    }
-    this.hooks.status()
+    if (!before || before.status !== j.status) this.hooks.status()
     if (j.status === 'failed') toast(j.name + ' · ' + j.error, true)
-    if (j.status === 'done') toast(j.name + ' 已' + (j.direction === 'up' ? '上传' : '下载'))
+    if (j.status === 'done' && j.skipped === 0 && this.running === 0)
+      toast(j.name + ' 已' + (j.direction === 'up' ? '上传' : '下载') + '并校验')
+    if (this.transfers.size > 100) {
+      const first = [...this.transfers.values()].find((v) => v.status === 'done' || v.status === 'cancelled')
+      if (first) {
+        this.transfers.delete(first.id)
+        $('#jobs [data-job="' + first.id + '"]')?.remove()
+      }
+    }
     if (this.hooks.page() !== 'transfer') return
-    this.jobs()
+    this.jobs(j)
     const t = this.tab(j.session)
-    if (t && t.id === this.activeFile && j.status === 'done' && j.direction === 'up' && $('#path'))
-      void this.list(t, t.fileDir)
+    if (t && t.id === this.activeFile && j.status === 'done' && j.direction === 'up') {
+      clearTimeout(this.refreshJobs)
+      this.refreshJobs = window.setTimeout(() => {
+        if (this.hooks.page() === 'transfer' && this.activeFile === t.id && $('#path') && t.state === 'ready')
+          void this.list(t, t.fileDir)
+      }, 100)
+    }
   }
-  private jobs() {
+  private jobs(update?: Transfer) {
     const panel = $('#jobs')
     if (!panel) return
-    const jobs = [...this.transfers.values()].reverse()
-    panel.hidden = !jobs.length
-    panel.innerHTML = jobs
-      .map(
-        (j) => `<div class="job">${icon(j.direction === 'up' ? 'up' : 'down')}<span>${esc(j.name)}</span>
-      <progress max="${Math.max(j.total, 1)}" value="${j.status === 'done' ? Math.max(j.total, 1) : j.done}"></progress>
-      <small>${bytes(j.done)} / ${bytes(j.total)}</small><span class="${j.error ? 'red' : ''}" title="${esc(j.error)}">${{ running: '传输中', done: '已完成', failed: '失败', cancelled: '已取消' }[j.status]}</span>
-      ${j.status === 'running' ? tool(j.id, 'x', '取消传输') : ''}</div>`,
-      )
-      .join('')
-    $$('button', panel).forEach(
-      (b) => (b.onclick = () => void attempt(() => call('cancel', { id: b.dataset.action }))),
-    )
+    panel.hidden = !this.transfers.size
+    if (!update) panel.innerHTML = ''
+    for (const job of update ? [update] : this.transfers.values()) {
+      let row = $('[data-job="' + job.id + '"]', panel)
+      if (!row) {
+        row = document.createElement('div')
+        row.className = 'job'
+        row.dataset.job = job.id
+        panel.prepend(row)
+      }
+      if (row.dataset.state === job.status && job.status === 'running') {
+        const next = document.createElement('div')
+        next.innerHTML = jobContent(job)
+        const pieces = Array.from(next.children)
+        for (const i of [1, 2, 3]) row.children[i].replaceWith(pieces[i])
+      } else {
+        row.innerHTML = jobContent(job)
+        row.dataset.state = job.status
+      }
+    }
+    panel.onclick = (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLElement>('button[data-action]')
+      const id = btn?.closest<HTMLElement>('[data-job]')?.dataset.job
+      if (!btn || !id) return
+      const job = this.transfers.get(id)
+      if (!job) return
+      void attempt(async () => {
+        const op = btn.dataset.action!
+        const session = this.remotes().find((t) => peer(t) === job.peer)
+        if (op !== 'hide') await call(op, { id, name: session?.id || '' })
+        if (op === 'hide' || op === 'discardJob') {
+          this.transfers.delete(id)
+          this.jobs()
+        }
+      })
+    }
   }
   private monitor() {
     const page = $('#monitor'),
@@ -293,18 +379,29 @@ export class Panels {
     $('button', page).onclick = tick
     void tick()
   }
-  logs() {
+  logs(live = false) {
     const page = $('#logs'),
       tabs = this.hooks.tabs().filter((t) => t.isShell)
     let t = tabs.find((t) => t === this.hooks.current()) || tabs[0]
+    const history = () => recordings(page, () => this.logs(true), this.hooks.logSettings)
+    if (!t && !live) {
+      history()
+      return
+    }
     if (!t) {
       this.empty(page, '终端日志', '打开一个终端后，可以查看、搜索和导出当前滚动缓冲区。')
+      $('.center-empty', page).insertAdjacentHTML(
+        'beforeend',
+        action('archive', 'history', '历史日志', 'secondary'),
+      )
+      $('[data-action=archive]', page).onclick = history
       return
     }
     page.innerHTML = `<div class="page-head"><h2>终端日志</h2>${this.picker(tabs, t.id)}<span class="stretch"></span>
-      ${tool('refresh', 'refresh', '重新读取终端')}${action('export', 'down', '导出文本', 'secondary')}</div>
+      ${action('archive', 'history', '历史日志')}${tool('refresh', 'refresh', '重新读取终端')}${action('export', 'down', '导出文本', 'secondary')}</div>
       <label class="search">${icon('search')}<input type="search" placeholder="筛选缓冲区中的行" aria-label="筛选日志"></label>
       <pre class="log-text"></pre><div class="stats-note">来自本次会话的终端滚动缓冲区，关闭标签后清除。导出前请检查敏感内容。</div>`
+    $('[data-action=archive]', page).onclick = history
     const text = $('.log-text', page)
     let value = t.snapshot()
     const filter = () => {

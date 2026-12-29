@@ -31,6 +31,9 @@ func (t *endpoint) local(c Connect) error {
 		return err
 	}
 	read := make(chan struct{})
+	t.mu.Lock()
+	t.host = Host{Name: c.Shell, Protocol: "local"}
+	t.mu.Unlock()
 	go func() { t.pump(p.out); close(read) }()
 	t.online(p.in, p.resize, Host{Name: c.Shell, Protocol: "local"}, nil, nil)
 	done := make(chan error, 1)

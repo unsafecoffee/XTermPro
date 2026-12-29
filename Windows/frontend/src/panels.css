@@ -630,7 +630,7 @@ label.setting {
 }
 .file-line {
   display: grid;
-  grid-template-columns: minmax(125px, 1fr) 100px 155px 65px;
+  grid-template-columns: minmax(125px, 1fr) 88px 155px 102px;
   gap: 10px;
   align-items: center;
   padding: 4px 16px;
@@ -694,7 +694,7 @@ label.setting {
 }
 .job {
   display: grid;
-  grid-template-columns: 22px minmax(100px, 1fr) 20% 145px 51px 32px;
+  grid-template-columns: 20px minmax(100px, 1fr) minmax(110px, 26%) minmax(140px, 24%) 67px;
   gap: 9px;
   align-items: center;
   padding: 6px 12px;
@@ -832,4 +832,215 @@ progress::-webkit-progress-value {
 .modal-body .form-grid + .setting,
 .modal-body .note + .setting {
   margin-top: 10px;
+}
+#transfer .page-head {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#transfer .target-list {
+  flex: 1;
+  max-width: 380px;
+  width: 180px;
+}
+#transfer .transfer-status select,
+.target-head select {
+  width: auto;
+  padding: 5px 10px;
+  font-size: 13px;
+}
+.job > div {
+  min-width: 0;
+}
+.job > div > span,
+.job small {
+  display: block;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.job small,
+.destinations small {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 3px;
+  display: block;
+}
+.job-tools,
+.editor-info,
+.target-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.job-tools {
+  justify-content: flex-end;
+}
+.destinations {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.destinations label {
+  cursor: pointer;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 15px;
+  overflow-wrap: anywhere;
+}
+.destinations label:hover {
+  background: var(--hover);
+}
+.editor-path {
+  overflow-wrap: anywhere;
+  padding-bottom: 12px;
+  user-select: text;
+  font: 13px var(--mono);
+  color: var(--accent);
+}
+.editor-info {
+  padding-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+#editor {
+  width: 100%;
+  height: clamp(140px, calc(100vh - 300px), 600px);
+  resize: none;
+  padding: 14px 18px;
+  font: 14px/1.55 var(--mono);
+  color: var(--text);
+  background: var(--bar);
+  border-radius: 10px;
+  tab-size: 4;
+}
+.settings-nav button[data-action='7'] {
+  order: 1;
+}
+.archive-search {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) 152px minmax(120px, 1fr) auto auto;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 14px;
+}
+.archive-search input {
+  height: 36px;
+  min-width: 0;
+  background: var(--bar);
+}
+.archive-list {
+  min-height: 100px;
+  flex: 1;
+  overflow: auto;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.archive-status,
+.play-info,
+.play-controls,
+.clip-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.archive-status,
+.play-info {
+  color: var(--muted);
+  font-size: 13px;
+}
+.archive-status {
+  padding-top: 10px;
+}
+.play-info {
+  margin-bottom: 12px;
+  justify-content: space-between;
+}
+.clip-row {
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.clip-row > svg {
+  color: var(--accent);
+}
+.clip-row > div {
+  min-width: 0;
+  flex: 1;
+}
+.clip-row strong {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.clip-row small {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+}
+.movie-host {
+  height: clamp(130px, calc(100vh - 305px), 580px);
+  padding: 11px 15px;
+  background: #0d1826;
+  border-radius: 9px;
+  overflow: auto;
+}
+.movie-host .xterm {
+  height: 100%;
+}
+.play-controls {
+  padding-top: 13px;
+}
+.play-controls small {
+  flex: none;
+  font: 12px var(--mono);
+}
+.play-controls select {
+  width: 80px;
+}
+.play-controls input[type='range'] {
+  flex: 1;
+  min-width: 60px;
+}
+.update-summary,
+[data-package]:not(:empty),
+.point-actions,
+.point-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0;
+}
+.update-summary > svg {
+  color: var(--accent);
+  width: 23px;
+  height: 23px;
+}
+.update-summary > div,
+.point-row > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.update-summary small,
+.point-row small {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+}
+[data-package] progress {
+  flex: 1;
+}
+.point-actions {
+  margin-top: 15px;
+}
+.point-row {
+  padding: 11px 0 2px;
+  border-top: 1px solid var(--line);
 }

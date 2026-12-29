@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +41,15 @@ func (d testDialogs) pick(k string) ([]string, error) {
 		return []string{"../Sources/Wallpapers/aurora.png"}, nil
 	case "files":
 		return []string{filepath.Join(d.dir, "UI upload.txt")}, nil
+	case "folder":
+		p := filepath.Join(d.dir, "UI 文件夹")
+		if e := os.MkdirAll(filepath.Join(p, "空目录"), 0700); e != nil {
+			return nil, e
+		}
+		return []string{p}, os.WriteFile(filepath.Join(p, "嵌套文件.txt"), []byte("Hello folder"), 0600)
+	case "destination":
+		p := filepath.Join(d.dir, "UI 接收")
+		return []string{p}, os.MkdirAll(p, 0700)
 	case "key":
 		return []string{filepath.Join(d.dir, "agent_key")}, nil
 	case "csv":
@@ -131,14 +141,31 @@ func TestDesktopUI(t *testing.T) {
 		t.Skip("use npm run test:ui")
 	}
 	dir := t.TempDir()
-	store, key := labStore(t, dir)
-	a := Desktop{engine: core.NewBroker(store), ui: testDialogs{dir}, checkEnvironment: func() (string, bool) {
-		if err := core.CheckProfile(key); err != nil {
-			return err.Error(), true
+	_, key := labStore(t, dir)
+	var current atomic.Pointer[Desktop]
+	restart := func() (*Desktop, error) {
+		// Each new WebView simulates a full desktop restart. Stop pending
+		// polls owned by the old renderer before opening a new connection.
+		if old := current.Load(); old != nil {
+			old.engine.Shutdown()
 		}
-		return "测试环境\n临时资料库读写通过", false
-	}}
-	defer a.engine.Shutdown()
+		store, err := core.OpenStore(dir, key)
+		if err != nil {
+			return nil, err
+		}
+		if err = store.FirstLaunch(); err != nil {
+			return nil, err
+		}
+		a := &Desktop{engine: core.NewBroker(store), ui: testDialogs{dir}, updates: newUpdater(store, false), checkEnvironment: func() (string, bool) {
+			if err := core.CheckProfile(key); err != nil {
+				return err.Error(), true
+			}
+			return "测试环境\n临时资料库读写通过", false
+		}}
+		a.updates.client.Transport = fakeFeed([]release{sampleRelease("2.0.1", a.updates.arch, "setup.exe")}, demoAsset, nil)
+		current.Store(a)
+		return a, nil
+	}
 	python := os.Getenv("XTP_LAB_PY")
 	if python != "" {
 		child := exec.Command(python, "../Tests/Lab/server.py", dir)
@@ -163,7 +190,7 @@ func TestDesktopUI(t *testing.T) {
 	}
 	var hosts strings.Builder
 	hosts.WriteString("host,user,group\n")
-	for i := 1; i <= 500; i++ {
+	for i := 1; i <= 1000; i++ {
 		fmt.Fprintf(&hosts, "server-%d.example.org,dev,开发-%d\n", i, (i-1)/25)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "hosts.csv"), []byte(hosts.String()), 0600); err != nil {
@@ -187,6 +214,14 @@ func TestDesktopUI(t *testing.T) {
 		}
 		var answer any
 		var e error
+		a := current.Load()
+		if req.Action == "init" {
+			a, e = restart()
+		}
+		if e != nil || a == nil {
+			http.Error(w, "failed to launch test desktop", 500)
+			return
+		}
 		if req.Action == "poll" {
 			answer = a.Poll()
 		} else {
@@ -201,7 +236,11 @@ func TestDesktopUI(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.CloseClientConnections()
 	defer server.Close()
-	defer a.engine.Shutdown()
+	defer func() {
+		if a := current.Load(); a != nil {
+			a.engine.Shutdown()
+		}
+	}()
 	test := exec.Command("node", "tests/desktop.mjs")
 	test.Env = append(os.Environ(), "XTP_UI_URL="+server.URL, "XTP_UI_TOKEN="+session, "XTP_UI_DIR="+dir)
 	test.Stdout = os.Stdout

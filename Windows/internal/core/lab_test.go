@@ -143,6 +143,8 @@ func (l lab) roundTrip(id string) {
 	if len(rows.Entries) != 1 || rows.Entries[0].Size != int64(len(data)) {
 		l.Fatal("unexpected remote listing")
 	}
+	l.folderAndEditor(id, remote)
+	l.resumeTest(id, remote)
 }
 func (l lab) tlsUploadSizes(id string) {
 	l.Helper()
@@ -164,7 +166,8 @@ func (l lab) tlsUploadSizes(id string) {
 	}
 }
 
-func TestLoopback(t *testing.T) {
+func serveFixture(t *testing.T) string {
+	t.Helper()
 	python := os.Getenv("XTP_LAB_PY")
 	if python == "" {
 		t.Skip("set XTP_LAB_PY to run the isolated SSH/FTP fixture")
@@ -174,7 +177,7 @@ func TestLoopback(t *testing.T) {
 	cmd.Env = append(os.Environ(), "XTP_TLS=1", "PYTHONDONTWRITEBYTECODE=1")
 	cmd.Stderr = os.Stderr
 	must(t, cmd.Start())
-	defer func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() }()
+	t.Cleanup(func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() })
 	for i := 0; i < 200; i++ {
 		if _, e := os.Stat(filepath.Join(tmp, "ftp")); e == nil {
 			if _, e := os.Stat(filepath.Join(tmp, "port")); e == nil {
@@ -183,7 +186,10 @@ func TestLoopback(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	l := lab{T: t, Broker: NewBroker(tempStore(t)), dir: tmp}
+	return tmp
+}
+func TestLoopback(t *testing.T) {
+	l := lab{T: t, Broker: NewBroker(tempStore(t)), dir: serveFixture(t)}
 	defer l.Shutdown()
 	l.pw = l.read("password")
 	l.tlsRoots = x509.NewCertPool()
@@ -245,11 +251,12 @@ func TestLoopback(t *testing.T) {
 	l.Close("otp")
 	keyed := l.address("ssh")
 	keyed.User = "key"
-	keyed.Key = filepath.Join(tmp, "agent_key")
+	keyed.Key = filepath.Join(l.dir, "agent_key")
 	keyed, e = l.Store.SaveHost(keyed, "", false)
 	must(t, e)
 	l.login(Connect{ID: "key", Profile: keyed.ID})
 	l.Close("key")
+	l.disconnects(h)
 	cred := Credential{Name: "fixture", User: "tester", Ranges: "127.0.0.1"}
 	must(t, l.Store.SaveCredential(cred, l.pw, false))
 	must(t, l.Store.Remove("host", h.ID))
@@ -264,7 +271,77 @@ func TestLoopback(t *testing.T) {
 		}
 		return f.Kind == "end"
 	})
-	if !strings.Contains(end.Data, "主机密钥") {
+	if end.Meta.(map[string]bool)["retryable"] || !strings.Contains(end.Data, "主机密钥") {
 		t.Fatal(fmt.Sprintf("failed to reject changed host key: %s", end.Data))
 	}
+}
+func TestDistribution(t *testing.T) {
+	aRoot, bRoot := serveFixture(t), serveFixture(t)
+	eng := NewBroker(tempStore(t))
+	defer eng.Shutdown()
+	a := lab{T: t, Broker: eng, dir: aRoot}
+	b := lab{T: t, Broker: eng, dir: bRoot}
+	a.pw = a.read("password")
+	b.pw = b.read("password")
+	host := a.login(Connect{ID: "a", Host: a.address("ssh")}, "trust", "password")
+	b.login(Connect{ID: "b", Host: b.address("sftp")}, "trust", "password")
+	folder := filepath.Join(t.TempDir(), "parallel")
+	must(t, os.MkdirAll(filepath.Join(folder, "nested"), 0700))
+	payload := make([]byte, 5<<20+1)
+	_, _ = rand.Read(payload)
+	must(t, os.WriteFile(filepath.Join(folder, "nested", "distribution.txt"), payload, 0600))
+	req := CopyRequest{Session: "a", Local: folder, Remote: "/", Direction: "up"}
+	if _, e := eng.Queue([]CopyRequest{req, req}); e == nil {
+		t.Fatal("duplicate destination permitted")
+	}
+	dest := req
+	dest.Session = "closed"
+	if _, e := eng.Queue([]CopyRequest{req, dest}); e == nil {
+		t.Fatal("invalid batch queued")
+	}
+	dest.Session = "b"
+	keys, e := eng.Queue([]CopyRequest{req, dest})
+	must(t, e)
+	results := map[string]Transfer{}
+	deadline := time.After(12 * time.Second)
+	paused := false
+	for len(results) < 2 {
+		select {
+		case f := <-eng.frames:
+			if f.Kind != "progress" {
+				continue
+			}
+			j := f.Meta.(Transfer)
+			if j.ID == keys[0] && j.Status == "running" && j.Done > 0 && !paused {
+				eng.Pause(j.ID)
+				paused = true
+			}
+			if j.Status != "running" {
+				results[j.ID] = j
+			}
+		case <-deadline:
+			t.Fatal("distribution timed out")
+		}
+	}
+	if results[keys[0]].Status != "paused" || results[keys[1]].Status != "done" {
+		t.Fatal(results)
+	}
+	if eng.Retry(keys[0], "b", false) == nil {
+		t.Fatal("resume allowed on different server")
+	}
+	eng.Close("a")
+	a.login(Connect{ID: "a2", Profile: host.ID})
+	must(t, eng.Retry(keys[0], "a2", false))
+	j := a.waitCopy("a2", keys[0], false)
+	if j.Status != "done" || j.Resumed == 0 {
+		t.Fatal("resume after reconnection", j)
+	}
+	for _, root := range []string{aRoot, bRoot} {
+		got, e := os.ReadFile(filepath.Join(root, "remote", "parallel", "nested", "distribution.txt"))
+		must(t, e)
+		if !bytes.Equal(got, payload) {
+			t.Fatal("multicast content mismatch")
+		}
+	}
+	t.Log("two independent servers, pause, refusal of wrong server, resume across reconnect passed")
 }

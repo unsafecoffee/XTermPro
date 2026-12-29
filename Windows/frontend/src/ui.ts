@@ -50,6 +50,8 @@ import {
   Moon,
   MoveRight,
   PanelLeft,
+  Pause,
+  Play,
   Pencil,
   Pin,
   Plus,
@@ -78,6 +80,8 @@ import {
 } from 'lucide'
 import { errText } from './api.ts'
 const glyphs = {
+  pause: Pause,
+  play: Play,
   zap: Zap,
   enter: CornerDownLeft,
   minus: Minus,
@@ -219,6 +223,7 @@ type ModalOptions = {
   cancel?: string
   danger?: boolean
   only?: boolean
+  canDismiss?: () => Promise<boolean>
   init?: (form: HTMLFormElement, finish: (ok: boolean) => void) => void
   save?: (form: HTMLFormElement) => Promise<void> | void
 }
@@ -242,11 +247,14 @@ export function modal(opts: ModalOptions): Promise<boolean> {
       el.remove()
       resolve(ok)
     }
+    const dismiss = async () => {
+      if (!pending && (!opts.canDismiss || (await opts.canDismiss()))) complete(false)
+    }
     el.oncancel = (e) => {
       e.preventDefault()
-      complete(false)
+      void dismiss()
     }
-    for (const button of $$('[data-action=dismiss]', el)) button.onclick = () => complete(false)
+    for (const button of $$('[data-action=dismiss]', el)) button.onclick = () => void dismiss()
     form.onsubmit = async (ev) => {
       ev.preventDefault()
       if (pending) return

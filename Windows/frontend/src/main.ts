@@ -25,7 +25,9 @@ import { Desk } from './desk.ts'
 import { Preferences, keycaps, shortcuts } from './settings.ts'
 import { Composer } from './commands.ts'
 import { Panels, type Page } from './tools.ts'
+import { scheduleUpdates } from './updates.ts'
 import { type Side } from './layout.ts'
+import { Workspace, saveLayout, revive, backoff } from './workspace.ts'
 
 const pages: [Page | 'settings', string, Glyph][] = [
   ['sessionView', '终端', 'terminal'],
@@ -42,8 +44,23 @@ let data: Snapshot,
 let desk: Desk, library: Library, settings: Preferences, composer: Composer, panels: Panels
 let prompts = Promise.resolve()
 let latest = 0
+let inventoryRefresh = 0
+const workspace = new Workspace(() => saveLayout(desk.layout, desk.tabs))
+const starting = new Set<string>()
+const pending: Tab[] = []
+function startMore(id = '') {
+  starting.delete(id)
+  while (pending.length && starting.size < 4) {
+    const t = pending.shift()!
+    if (!desk.tabs.has(t.id) || t.state !== 'connecting') continue
+    starting.add(t.id)
+    void t.start().catch((e) => ended(t, errText(e)))
+  }
+}
 
 async function reload() {
+  clearTimeout(inventoryRefresh)
+  inventoryRefresh = 0
   const request = ++latest
   const snapshot = await call<Snapshot>('snapshot')
   if (request !== latest) return
@@ -59,6 +76,9 @@ function switchMode(v: Settings, photo: string) {
   for (const t of desk.all) t.update(v, size)
   $('#theme').innerHTML = icon(v.theme === 'dark' ? 'sun' : 'moon')
   composer.update()
+  workspace.configure(v)
+  scheduleUpdates(v.checkDaily)
+  if (!v.reconnect) for (const tab of desk.all) if (tab.retryTimer) stopRetry(tab)
   status()
 }
 function zoom(amount: number) {
@@ -83,6 +103,7 @@ function status() {
   if (reset) reset.onclick = () => zoom(0)
 }
 function changed() {
+  workspace.changed()
   library.highlight()
   composer.status()
   status()
@@ -168,6 +189,7 @@ function nav() {
     button.classList.toggle('chosen', button.dataset.action === (settings.open ? 'settings' : currentPage))
 }
 function page(id: Page) {
+  if (id !== 'sessionView') composer.stopSync(true)
   if (settings.open) settings.cancel()
   currentPage = id
   nav()
@@ -185,6 +207,7 @@ function sidebar() {
 }
 function preferences(index = 0) {
   if (settings.open) return
+  composer.stopSync(true)
   panels.pause()
   settings.show(index)
   nav()
@@ -199,6 +222,12 @@ function openHost(h: Host) {
 function openTab(req: Connect, h: Host, side?: Side) {
   if ($('dialog[open]')) return
   page('sessionView')
+  const t = makeTab(req, h)
+  desk.add(t, side)
+  t.setFont(size)
+  void t.start().catch((e) => ended(t, errText(e)))
+}
+function makeTab(req: Connect, h: Host) {
   const t: Tab = new Tab(
     req,
     { ...h },
@@ -211,13 +240,13 @@ function openTab(req: Connect, h: Host, side?: Side) {
         if (desk.current !== t) desk.select(t.id, false)
       },
       files: () => page('transfer'),
+      mirror: (text) => composer.mirror(t, text),
+      stopSync: () => composer.stopSync(true),
       zoom,
       key: shortcut,
     },
   )
-  desk.add(t, side)
-  t.setFont(size)
-  void t.start().catch((e) => ended(t, errText(e)))
+  return t
 }
 function duplicate(t: Tab, side?: Side) {
   if (side && desk.layout.panes.length >= 12) {
@@ -234,21 +263,57 @@ function duplicate(t: Tab, side?: Side) {
   }
   openTab({ from: t.id, directory: t.cwd }, t.host, side)
 }
-function ended(t: Tab, why: string) {
+function reconnect(t: Tab, auto = false) {
+  if (!desk.tabs.has(t.id) || t.state !== 'ended') return
+  clearTimeout(t.retryTimer)
+  t.retryTimer = 0
+  const h = t.host
+  const req: Connect = t.req.local
+    ? t.req
+    : h.id
+      ? { profile: h.id }
+      : { host: h, choice: h.credential || t.req.choice || 'independent' }
+  if (auto) {
+    req.host = h
+    req.recovering = true
+  }
+  const next = makeTab(req, h)
+  if (auto) next.failures = t.failures + 1
+  desk.replace(t, next, !auto)
+  next.setFont(size)
+  pending.push(next)
+  startMore()
+}
+function stopRetry(t: Tab) {
+  clearTimeout(t.retryTimer)
+  t.retryTimer = 0
+  t.end('已停止自动重连', () => reconnect(t))
+}
+function ended(t: Tab, why: string, retryable = false) {
+  startMore(t.id)
   if (!desk.tabs.has(t.id)) return
-  t.end(why, () => {
-    if (!desk.tabs.has(t.id)) return
-    const h = t.host
-    const profile = h.id && data.hosts.some((x) => x.id === h.id)
-    const req = t.req.local
-      ? t.req
-      : profile
-        ? { profile: h.id }
-        : { host: h, choice: h.credential || t.req.choice }
-    desk.select(t.id, false)
-    openTab(req, h)
-    desk.remove(t)
-  })
+  const s = data.settings
+  const limit = s.retryCount || 3
+  if (t.readySince && Date.now() - t.readySince > 60000) t.failures = 0
+  const shouldRetry =
+    s.reconnect &&
+    retryable &&
+    (t.state === 'ready' || t.req.recovering) &&
+    !t.req.local &&
+    ['ssh', 'sftp'].includes(t.host.protocol)
+  if (shouldRetry && t.failures < limit) {
+    const seconds = backoff(s, t.failures)
+    t.end(
+      `连接中断，${seconds} 秒后自动重连（${t.failures + 1}/${limit}）`,
+      () => reconnect(t),
+      () => stopRetry(t),
+      '立即重连',
+    )
+    t.retryTimer = window.setTimeout(
+      () => (data.settings.reconnect ? reconnect(t, true) : stopRetry(t)),
+      seconds * 1000,
+    )
+  } else t.end(shouldRetry ? '已达到重试上限 · ' + why : why, () => reconnect(t))
   panels.exited(t.id)
   desk.paint(false)
 }
@@ -274,6 +339,7 @@ async function closeTab(t: Tab) {
   }
   panels.exited(t.id)
   desk.remove(t)
+  startMore(t.id)
 }
 function shortcut(e: KeyboardEvent): boolean {
   if (e.isComposing || e.altKey || $('dialog[open]')) return false
@@ -285,6 +351,10 @@ function shortcut(e: KeyboardEvent): boolean {
     return false
   }
   if (!e.ctrlKey) return false
+  if (e.shiftKey && e.key.toLowerCase() === 'y') {
+    composer.stopSync(true)
+    return true
+  }
   const t = desk.current,
     key = e.key.toLowerCase()
   if (key === 't') {
@@ -352,6 +422,10 @@ async function stream() {
   }
 }
 function consume(f: Frame) {
+  if (f.kind === 'progress') {
+    panels.progress(f.meta as Transfer)
+    return
+  }
   const t = desk.tabs.get(f.id)
   if (!t) return
   switch (f.kind) {
@@ -363,14 +437,23 @@ function consume(f: Frame) {
       return t.output(f.data || '')
     case 'ready':
       t.ready(f.meta as Host)
+      if (!t.req.local) panels.connected(t)
+      startMore(t.id)
       desk.paint(false)
-      if (t.host.id) void attempt(reload)
+      if (t.host.id && !inventoryRefresh) inventoryRefresh = window.setTimeout(() => void attempt(reload), 65)
       if (desk.current === t && !settings.open) {
         if (fileOnly(t.host.protocol)) page('transfer')
-        else if (!$('#sessionView').hidden && !$('dialog[open]')) t.focus()
+        else if (
+          !$('#sessionView').hidden &&
+          !$('dialog[open]') &&
+          document.activeElement !== $('#command') &&
+          document.activeElement !== $('#addr')
+        )
+          t.focus()
       }
       break
     case 'prompt':
+      composer.stopSync(true)
       prompts = prompts.then(async () => {
         if (!desk.tabs.has(t.id) || t.state === 'ended') return
         try {
@@ -384,16 +467,13 @@ function consume(f: Frame) {
       toast(f.data, true)
       break
     case 'end':
-      ended(t, f.data || '')
-      break
-    case 'progress':
-      panels.progress(f.meta as Transfer)
+      ended(t, f.data || '', !!(f.meta as { retryable?: boolean } | undefined)?.retryable)
       break
   }
 }
 async function boot() {
   wireIcons()
-  const init = await call<{ data: Snapshot; version: string }>('init')
+  const init = await call<{ data: Snapshot; version: string; warning?: string }>('init')
   data = init.data
   version = init.version
   size = data.settings.size
@@ -433,6 +513,7 @@ async function boot() {
     ids: () => new Set(desk.all.filter((t) => t.state === 'ready').map((t) => t.host.id)),
   })
   panels = new Panels({
+    logSettings: () => preferences(8),
     tabs: () => desk.all,
     current: () => desk.current,
     page: () => currentPage,
@@ -441,6 +522,11 @@ async function boot() {
     status,
   })
   settings = new Preferences({
+    flush: () => workspace.flush(),
+    exitAfterRestore: () => {
+      workspace.suspend()
+      window.runtime.Quit()
+    },
     data: () => data,
     custom: () => custom,
     version,
@@ -457,10 +543,15 @@ async function boot() {
     () => desk.current,
     () => data.settings,
     () => preferences(3),
+    () =>
+      new Set(
+        desk.layout.panes.filter((p) => !desk.layout.zoom || p.id === desk.layout.zoom).map((p) => p.current),
+      ),
   )
   $('#min').onclick = () => window.runtime.WindowMinimise()
   $('#maximize').onclick = () => window.runtime.WindowToggleMaximise()
-  $('#exit').onclick = () => window.runtime.Quit()
+  $('#exit').onclick = () => void workspace.flush().then(() => window.runtime.Quit())
+  window.addEventListener('pagehide', () => void workspace.flush())
   $('#local').onclick = () => local()
   $('#shells').onclick = () =>
     popup(
@@ -515,11 +606,31 @@ async function boot() {
     true,
   )
   switchMode(data.settings, custom)
+  const saved = await workspace.read(data.settings)
+  if (saved?.root) {
+    const skipped = revive(desk.layout, saved, data.hosts, (req, host, same) => {
+      const t = makeTab(req, host)
+      desk.tabs.set(t.id, t)
+      if (data.settings.startup === 'connect' && same) pending.push(t)
+      else
+        t.end(
+          same ? '已恢复标签，等待连接' : '登录信息已更改，请确认后再连接',
+          () => reconnect(t),
+          undefined,
+          '连接',
+        )
+      return t.id
+    })
+    if (skipped) toast(`已跳过 ${skipped} 个被删除的会话`)
+  }
   library.list()
   desk.render()
   page('sessionView')
   document.body.classList.add('ready')
+  if (init.warning) toast(init.warning, true)
+  scheduleUpdates(data.settings.checkDaily)
   void stream().catch((e) => toast('连接引擎已停止 · ' + errText(e), true))
+  startMore()
 }
 void boot().catch((e) => {
   const alert = document.createElement('div')

@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path"
@@ -49,6 +48,32 @@ type ftpTransport struct {
 	tls     *tls.Config
 }
 
+// The FTP client leaves a short deadline on the control socket after STOR
+// and RETR. Refresh it for the next command even inside a long directory job.
+type ftpControl struct{ net.Conn }
+
+func (c ftpControl) Write(p []byte) (int, error) {
+	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	return c.Conn.Write(p)
+}
+
+type ftpData struct{ net.Conn }
+
+func (c ftpData) Read(p []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(60 * time.Second))
+	return c.Conn.Read(p)
+}
+func (c ftpData) Write(p []byte) (int, error) {
+	_ = c.SetWriteDeadline(time.Now().Add(60 * time.Second))
+	return c.Conn.Write(p)
+}
+func (c ftpData) Handshake() error {
+	if h, ok := c.Conn.(interface{ Handshake() error }); ok {
+		return h.Handshake()
+	}
+	return nil
+}
+
 // A write-only TLS data channel may still have post-handshake records
 // queued from the server. Send close_notify and drain the peer's shutdown
 // before closing the socket. Closing with unread data can reset TCP before
@@ -83,15 +108,16 @@ func (f *ftpTransport) dial(network, address string) (net.Conn, error) {
 	if f.control == nil {
 		f.control = c
 		_ = c.SetDeadline(time.Now().Add(20 * time.Second))
-		return c, nil
+		return ftpControl{c}, nil
 	}
 	f.data = c
+	_ = c.SetDeadline(time.Now().Add(time.Minute))
 	// jlaffaye/ftp delegates data-channel TLS to a custom dialer. The control
 	// channel is separately upgraded by DialWithExplicitTLS after AUTH TLS.
 	if f.tls != nil {
-		return &ftpTLSData{tls.Client(c, f.tls)}, nil
+		return ftpData{&ftpTLSData{tls.Client(c, f.tls)}}, nil
 	}
-	return c, nil
+	return ftpData{c}, nil
 }
 func (f *ftpTransport) abort() {
 	f.mu.Lock()
@@ -226,6 +252,7 @@ func (f *files) with(ctx context.Context, op func(fsClient) error) error {
 		if f.transport.data != nil {
 			_ = f.transport.data.Close()
 		}
+		_ = f.transport.control.SetDeadline(time.Now())
 		f.transport.mu.Unlock()
 	})
 	defer stop()
@@ -328,74 +355,6 @@ func (c fsClient) rename(a, b string) error {
 		return c.s.Rename(a, b)
 	}
 	return c.f.Rename(a, b)
-}
-func (c fsClient) download(src string, dst io.Writer) error {
-	var r io.ReadCloser
-	var err error
-	if c.s != nil {
-		r, err = c.s.Open(src)
-	} else {
-		r, err = c.f.Retr(src)
-	}
-	if err != nil {
-		return err
-	}
-	// Avoid parallel ReadAt: sequential reads also handle legal short reads.
-	_, err = io.CopyBuffer(dst, struct{ io.Reader }{r}, make([]byte, 64<<10))
-	if e := r.Close(); err == nil {
-		err = e
-	}
-	return err
-}
-func (c fsClient) upload(ctx context.Context, dst string, src io.Reader, expected int64) error {
-	if _, found, err := c.size(dst); err != nil {
-		return err
-	} else if found {
-		return errors.New("远端已有同名文件，请先改名")
-	}
-	tmp := path.Join(path.Dir(dst), ".xtp-"+newID()+".part")
-	if c.s != nil {
-		out, err := c.s.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
-		if err != nil {
-			return err
-		}
-		defer c.s.Remove(tmp)
-		_, err = io.CopyBuffer(out, src, make([]byte, 64<<10))
-		if e := out.Close(); err == nil {
-			err = e
-		}
-		if err != nil {
-			return err
-		}
-	} else {
-		defer c.f.Delete(tmp)
-		if err := c.f.Stor(tmp, src); err != nil {
-			return err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// Verify the staging object before publishing its final name. SIZE is
-	// optional on FTP servers. SFTP always provides file attributes.
-	var size int64
-	var checked bool
-	if c.s != nil {
-		info, e := c.s.Lstat(tmp)
-		if e != nil {
-			return e
-		}
-		size, checked = info.Size(), true
-	} else if n, e := c.f.FileSize(tmp); e == nil {
-		size, checked = n, true
-	}
-	if checked && size != expected {
-		return errors.New("远端文件大小不一致，已取消上传")
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	return c.rename(tmp, dst)
 }
 func (b *Broker) fileTab(id string) (*endpoint, *files, error) {
 	t, err := b.lookup(id)

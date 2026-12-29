@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -41,6 +42,13 @@ func (n *native) pick(kind string) ([]string, error) {
 	switch kind {
 	case "files":
 		return wr.OpenMultipleFilesDialog(n.context(), opts)
+	case "folder", "destination":
+		opts.Title = map[string]string{"folder": "选择要上传的目录", "destination": "选择下载目录的保存位置"}[kind]
+		dir, err := wr.OpenDirectoryDialog(n.context(), opts)
+		if dir == "" {
+			return nil, err
+		}
+		return []string{dir}, err
 	case "xtpw":
 		opts.Title = "选择 Windows 版 XTerm Pro 加密备份"
 		opts.Filters = []wr.FileFilter{{DisplayName: "XTerm Pro Windows", Pattern: "*.xtpw"}}
@@ -92,7 +100,7 @@ func message(s string, flags uint32) bool {
 
 func (n *native) approveUpload(files []string, remote string) bool {
 	var b strings.Builder
-	fmt.Fprintf(&b, "上传 %d 个文件到 %s ？\n", len(files), remote)
+	fmt.Fprintf(&b, "确认将 %d 项内容上传到以下位置？\n%s\n", len(files), remote)
 	for _, f := range files[:min(len(files), 8)] {
 		b.WriteString("\n" + f)
 	}
@@ -126,21 +134,48 @@ func start() error {
 		return err
 	}
 	ui := &native{}
+	var warning string
+	if e := store.FirstLaunch(); e != nil {
+		warning = "未能自动创建升级恢复点，原资料已保留 · " + e.Error()
+	}
 	broker := core.NewBroker(store)
-	desk := &Desktop{engine: broker, ui: ui, checkEnvironment: checkEnvironment}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	u := newUpdater(store, !strings.EqualFold(filepath.Clean(self), filepath.Join(base, "Programs", "XTerm Pro", "XTerm Pro.exe")))
+	u.approve = func(version string) bool {
+		return message(fmt.Sprintf("退出 XTerm Pro 并打开 %s 安装程序？\n将断开 %d 个活动会话，正在运行的任务和文件传输可能中断。\n安装包已与 GitHub 的 SHA-256 核对，预览版未使用代码签名。", version, broker.Count()), windows.MB_YESNO|windows.MB_DEFBUTTON2|windows.MB_ICONQUESTION)
+	}
+	u.quit = func() { go wr.Quit(ui.context()) }
+	u.reveal = func(file string) error {
+		root, err := windows.GetWindowsDirectory()
+		if err != nil {
+			return err
+		}
+		cmd := exec.Command(filepath.Join(root, "explorer.exe"), "/select,", file)
+		if err = cmd.Start(); err != nil {
+			return err
+		}
+		return cmd.Process.Release()
+	}
+	desk := &Desktop{engine: broker, ui: ui, checkEnvironment: checkEnvironment, updates: u, startupWarning: warning}
 	messages := winopts.DefaultMessages()
 	messages.DownloadPage = "XTerm Pro 需要 Microsoft Edge WebView2 Runtime。是否打开微软官方下载页？请安装最新版后重新打开 XTerm Pro。\n运行库基线 "
 	messages.MissingRequirements = "请安装或更新 WebView2 Runtime"
 	messages.FailedToInstall = "请先安装 Microsoft Edge WebView2 Runtime，再重新打开 XTerm Pro。"
 	messages.WebView2ProcessCrash = "WebView2 进程已退出，请重新打开应用。"
-	return wails.Run(&options.App{
+	err = wails.Run(&options.App{
 		Title: title, Width: 1380, Height: 880, MinWidth: 920, MinHeight: 600, Frameless: true,
 		BackgroundColour: options.NewRGB(13, 24, 38),
 		AssetServer:      &assetserver.Options{Assets: web},
 		OnStartup:        func(ctx context.Context) { ui.mu.Lock(); ui.ctx = ctx; ui.mu.Unlock() },
 		OnBeforeClose: func(context.Context) bool {
+			if u.pending.Load() {
+				return false
+			}
 			count := broker.Count()
-			if count == 0 || !store.Snapshot().Settings.ConfirmClose {
+			if count == 0 || !store.Options().ConfirmClose {
 				return false
 			}
 			return !message(fmt.Sprintf("退出并关闭 %d 个活动会话？\n正在运行的命令和文件传输将中断。", count), windows.MB_YESNO|windows.MB_ICONWARNING|windows.MB_DEFBUTTON2)
@@ -156,6 +191,19 @@ func start() error {
 		DragAndDrop: &options.DragAndDrop{EnableFileDrop: true, DisableWebViewDrop: false},
 		Windows:     &winopts.Options{Messages: messages, WindowClassName: "XTermProDesktop", DisablePinchZoom: true, WebviewUserDataPath: filepath.Join(dir, "WebView2"), DLLSearchPaths: winopts.DLLSearchSystem32, ResizeDebounceMS: 16},
 	})
+	if err != nil || !u.pending.Load() {
+		return err
+	}
+	file, e := u.verifiedPath()
+	if e != nil {
+		return e
+	}
+	cmd := exec.Command(file)
+	cmd.Dir = filepath.Dir(file)
+	if e = cmd.Start(); e != nil {
+		return e
+	}
+	return cmd.Process.Release()
 }
 
 func checkEnvironment() (string, bool) {
