@@ -180,6 +180,23 @@ final class ConsoleView: LocalProcessTerminalView {
             self.session?.didEnd(exitCode)
         }
     }
+    override func keyDown(with event: NSEvent) {
+        // Let the shell's own line editor search history. Fn+arrows arrive as
+        // Page keys, sometimes also carrying the numeric-pad modifier.
+        guard let key = event.specialKey, key == .pageUp || key == .pageDown,
+            !terminal.isCurrentBufferAlternate, terminal.keyboardEnhancementFlags.isEmpty, !hasMarkedText(),
+            event.modifierFlags.isDisjoint(with: [.command, .control, .option])
+        else {
+            super.keyDown(with: event)
+            return
+        }
+        selection.active = false
+        if event.modifierFlags.contains(.shift) {
+            if key == .pageUp { scrollUp(lines: terminal.rows) } else { scrollDown(lines: terminal.rows) }
+        } else {
+            send(key == .pageUp ? EscapeSequences.cmdPageUp : EscapeSequences.cmdPageDown)
+        }
+    }
     override func mouseDown(with event: NSEvent) {
         session?.activate(focus: false)
         if let window, window.firstResponder !== self { window.makeFirstResponder(self) }

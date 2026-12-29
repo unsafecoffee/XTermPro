@@ -337,16 +337,53 @@ extension Desk {
         }
         if !prefs.enabled("retainTargets") { resetBatch() }
         if !prefs.enabled("retainCommand") && snippet == nil { command = "" }
-        historyIndex = nil
+        historyCursor = nil
         return true
     }
-    func recall(_ delta: Int) {
+    struct HistoryCursor {
+        let draft: String
+        let prefix: String?
+        let tab: UUID?
+        let index: Int
+        let entry: UUID
+
+        // Another tab may add commands while the user is paging through history.
+        func position(in items: [HistoryItem]) -> Int? {
+            if items.indices.contains(index), items[index].id == entry { return index }
+            return items.firstIndex { $0.id == entry }
+        }
+    }
+    func recall(older: Bool, prefix: String? = nil) {
         let history = studio.journal.history
-        guard !history.isEmpty else { return }
-        if historyIndex == nil { preHistory = command }
-        let i = ((historyIndex ?? -1) + delta).clamped(-1...history.count - 1)
-        historyIndex = i == -1 ? nil : i
-        command = i == -1 ? preHistory : history[i].command
+        let hostID = active?.displayHost?.id
+        var draft = command
+        var index = -1
+        if let cursor = historyCursor, cursor.tab == selected, cursor.prefix == prefix,
+            let previous = cursor.position(in: history), history[previous].command == command
+        {
+            draft = cursor.draft
+            index = previous
+        }
+        while true {
+            index += older ? 1 : -1
+            if index < 0 {
+                historyCursor = nil
+                command = draft
+                return
+            }
+            guard index < history.count else { return }
+            let item = history[index]
+            // Arrows browse the full journal. Page keys stay on the current
+            // host and never replace a one-line command with a script.
+            if let prefix {
+                guard item.hostID == hostID, item.command.utf8.starts(with: prefix.utf8), item.command != command,
+                    item.command.isLine, !item.command.contains(where: \.isNewline)
+                else { continue }
+            }
+            historyCursor = HistoryCursor(draft: draft, prefix: prefix, tab: selected, index: index, entry: item.id)
+            command = item.command
+            return
+        }
     }
     func insert(_ text: String) {
         section = .terminal

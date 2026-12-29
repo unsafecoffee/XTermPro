@@ -138,7 +138,7 @@ struct Composer: View {
         }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 19)
     }
     func complete(_ text: String) {
-        desk.historyIndex = nil
+        desk.historyCursor = nil
         suggestions = []
         guard text.count >= 2, !text.contains(where: \.isNewline), !desk.prefs.enabled("noSuggest"),
             !CommandCheck.sensitive(text, desk.prefs)
@@ -155,6 +155,7 @@ struct Composer: View {
     }
     func fill(_ text: String) {
         suggestions = []
+        desk.historyCursor = nil
         desk.command = text
         desk.composerFocus = UUID()
     }
@@ -210,14 +211,28 @@ struct Composer: View {
             fill(first)
             return true
         }
-        if p.combo("previousItem").matches(e) && (!isMulti || desk.historyIndex != nil) {
+        if p.combo("previousItem").matches(e) && (!isMulti || desk.historyCursor != nil) {
             suggestions = []
-            desk.recall(1)
+            desk.recall(older: true)
             return true
         }
-        if p.combo("nextItem").matches(e) && (!isMulti || desk.historyIndex != nil) {
+        if p.combo("nextItem").matches(e) && (!isMulti || desk.historyCursor != nil) {
             suggestions = []
-            desk.recall(-1)
+            desk.recall(older: false)
+            return true
+        }
+        if let key = e.specialKey, key == .pageUp || key == .pageDown,
+            e.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
+            !isMulti, let caret = Range(input.selectedRange(), in: input.string), caret.isEmpty
+        {
+            suggestions = []
+            let prefix = String(input.string[..<caret.lowerBound])
+            desk.recall(older: key == .pageUp, prefix: prefix)
+            if input.string != desk.command {
+                input.string = desk.command
+                input.setSelectedRange(NSRange(location: prefix.utf16.count, length: 0))
+                input.scrollRangeToVisible(input.selectedRange())
+            }
             return true
         }
         return false

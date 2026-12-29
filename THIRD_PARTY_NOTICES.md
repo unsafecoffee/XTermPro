@@ -4,7 +4,7 @@
 
 XTerm Pro includes a modified copy of [SwiftTerm 1.21.0](https://github.com/migueldeicaza/SwiftTerm/tree/222bb3b8dfeeb64ebc37873f5564e5fd241fcbb5) in `Vendor/Sources/SwiftTerm`. The [original MIT notice](Vendor/SwiftTerm-LICENSE.txt) covers SwiftTerm and credits its authors and predecessors. The app includes the same text in `Contents/Resources/SwiftTerm-LICENSE.txt`.
 
-Local changes cover keyword highlighting, custom double-click word boundaries, pasting reviewed text, working directory reports, character width, bulk insertion of ASCII prefixes in mixed text, compact scrollback rows, PTY descriptor handling and batching, and build identification. Preserve these changes and the upstream notice when updating SwiftTerm.
+Local changes cover keyword highlighting, custom double-click word boundaries, an overridable macOS key-down handler, pasting reviewed text, working directory reports, character width, bulk insertion of ASCII prefixes in mixed text, compact scrollback rows, PTY descriptor handling and batching, and build identification. Preserve these changes and the upstream notice when updating SwiftTerm.
 
 ## Sparkle
 

@@ -105,7 +105,16 @@ async def proc(p):
             except asyncssh.TerminalSizeChanged:
                 continue
         if not line or line.strip()=="exit":break
-        if line.strip() == "cd /silent":
+        if line.strip() == "fixture page-keys":
+            # Read the two VT sequences and a sentinel without line editing.
+            p.channel.set_line_mode(False)
+            p.stdout.write("page-keys ready\n")
+            try:
+                raw = await p.stdin.readexactly(9)
+                p.stdout.write("page-keys " + raw.encode().hex() + "\n")
+            finally:
+                p.channel.set_line_mode(True)
+        elif line.strip() == "cd /silent":
             shell_dirs[sid] = "/silent"
         elif line.strip().startswith("cd /"):
             shell_dirs[sid] = line.strip()[3:]
