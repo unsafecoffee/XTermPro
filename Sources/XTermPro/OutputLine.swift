@@ -27,7 +27,7 @@ enum OutputLine {
         func put(_ ch: Character) {
             let width = TerminalColumns.width(of: ch)
             if cursor > cells.count {
-                cells.append(contentsOf: repeatElement(Character(" "), count: cursor - cells.count))
+                cells.append(contentsOf: repeatElement(" " as Character?, count: cursor - cells.count))
             }
             for x in cursor..<(cursor + width) {
                 if x == cells.count { cells.append(" ") } else { erase(x) }

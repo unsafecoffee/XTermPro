@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+private extension Desk {
+    var showsSidebar: Bool { sidebar && section == .terminal }
+}
+
 struct Root: View {
     @ObservedObject var desk: Desk
     @ObservedObject var store: Catalog
@@ -17,10 +21,13 @@ struct Root: View {
             } else {
                 VStack(spacing: 0) {
                     TopBar(desk: desk, store: store)
-                    Hairline()
+                    Hairline().padding(.leading, desk.showsSidebar ? desk.sidebarWidth : 0).background(Color.panel)
                     HStack(spacing: 0) {
-                        if desk.sidebar && desk.section == .terminal {
-                            Sidebar(desk: desk, store: store).frame(width: desk.sidebarWidth).background(Color.panel)
+                        if desk.showsSidebar {
+                            VStack(alignment: .leading, spacing: 0) {
+                                AppTitle().padding(.leading, 16).frame(height: TabBar.height)
+                                Sidebar(desk: desk, store: store)
+                            }.frame(width: desk.sidebarWidth).background(Color.panel)
                             DividerHandle(amount: $desk.sidebarWidth, range: 188...400, vertical: true)
                         }
                         VStack(spacing: 0) {
@@ -79,16 +86,32 @@ struct Root: View {
         .tint(.ice).environment(\.colorScheme, theme).preferredColorScheme(theme).ignoresSafeArea()
     }
 }
+private struct AppTitle: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            Mark(size: 22)
+            Text("XTerm Pro").font(.system(size: 18, weight: .semibold, design: .rounded)).fixedSize()
+        }
+    }
+}
+
 struct TopBar: View {
+    static let height: CGFloat = 46
     @ObservedObject var desk: Desk
     @ObservedObject var store: Catalog
     @FocusState private var quick: Bool
     var body: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Mark(size: 25)
-                Text("XTerm Pro").font(.system(size: 16, weight: .semibold, design: .rounded)).fixedSize()
-            }.padding(.trailing, 5)
+            HStack(spacing: 10) {
+                if desk.section == .terminal {
+                    Tool("sidebar.left", L("切换侧边栏", "Toggle sidebar")) { desk.sidebar.toggle() }
+                }
+                if !desk.showsSidebar { AppTitle() }
+            }
+            .padding(.leading, 90)
+            // Align quick connect with the tab strip, but keep room for input in narrow windows.
+            .frame(width: desk.showsSidebar ? min(desk.sidebarWidth, 260) : nil, alignment: .leading)
+            .padding(.trailing, 3)
             HStack(spacing: 7) {
                 Image(systemName: "bolt.horizontal").foregroundStyle(Color.ice)
                 TextField(L("快速连接   用户名@主机:端口", "Quick connect   user@host:port"), text: $desk.quick)
@@ -115,7 +138,7 @@ struct TopBar: View {
                 barButtons(icons: false, text: true).fixedSize()
                 barButtons(icons: true, text: false).fixedSize()
             }
-        }.padding(.leading, 85).padding(.trailing, 13).frame(height: 55).background(Color.panel)
+        }.padding(.trailing, 13).frame(height: Self.height).background(Color.panel)
     }
     func barButtons(icons: Bool, text: Bool) -> some View {
         HStack(spacing: 3) {
@@ -218,16 +241,14 @@ struct DividerHandle: View {
     }
 }
 struct TabBar: View {
+    static let height: CGFloat = 41
     @ObservedObject var desk: Desk
     var body: some View {
         HStack(spacing: 5) {
-            if desk.section == .terminal {
-                Tool("sidebar.left", L("切换侧边栏", "Toggle sidebar")) { desk.sidebar.toggle() }.padding(.leading, 7)
-            }
             if desk.tabs.isEmpty {
                 Text(desk.section == .files ? L("文件管理", "File manager") : L("起始页", "Start")).foregroundStyle(
                     Color.muted
-                ).padding(.leading, 5)
+                ).padding(.leading, 13)
                 Spacer()
             } else if desk.showingDock, let dock = desk.dock {
                 let groups = dock.groups
@@ -328,7 +349,7 @@ struct TabBar: View {
                     Image(systemName: "ellipsis.circle")
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 26)
             }
-        }.padding(.trailing, 11).frame(height: 41).background(Color.panel)
+        }.padding(.trailing, 11).frame(height: Self.height).background(Color.panel)
     }
 }
 struct TabLabel: View {
@@ -338,7 +359,7 @@ struct TabLabel: View {
     var tabLimit: CGFloat = 235
     @Local var hover = false
     var active: Bool { (group?.active ?? desk.selected) == tab.id }
-    var height: CGFloat { group == nil ? 41 : DockLayout.stripHeight }
+    var height: CGFloat { group == nil ? TabBar.height : DockLayout.stripHeight }
     var body: some View {
         HStack(spacing: 7) {
             if desk.marked.contains(tab.id) {

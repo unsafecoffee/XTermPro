@@ -4,6 +4,27 @@ import ServiceManagement
 import SwiftUI
 import UserNotifications
 
+final class DeskWindow: NSWindow {
+    override func layoutIfNeeded() {
+        super.layoutIfNeeded()
+        guard !styleMask.contains(.fullScreen), windowTitlebarLayoutDirection == .leftToRight,
+            let close = standardWindowButton(.closeButton), let titlebar = close.superview
+        else { return }
+        // Move the native controls as a group, preserving AppKit's spacing and hit targets.
+        let current = close.convert(close.bounds, to: nil)
+        let dx = 16 - current.minX
+        // On older macOS versions the transparent title bar can be shorter than our row.
+        let lowerBound = titlebar.convert(titlebar.bounds, to: nil).minY
+        let dy = max(lowerBound - current.minY, frame.height - TopBar.height / 2 - current.midY)
+        guard dx != 0 || dy != 0 else { return }
+        for type: ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let button = standardWindowButton(type), let parent = button.superview else { continue }
+            let target = button.convert(button.bounds, to: nil).offsetBy(dx: dx, dy: dy)
+            button.setFrameOrigin(parent.convert(target, from: nil).origin)
+        }
+    }
+}
+
 final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     let store: Catalog
     let journal: Journal
@@ -61,7 +82,7 @@ final class Studio: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
         let model = Desk(self)
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let rect = NSRect(x: 0, y: 0, width: min(1240, screen.width - 46), height: min(788, screen.height - 54))
-        let w = NSWindow(
+        let w = DeskWindow(
             contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         model.window = w

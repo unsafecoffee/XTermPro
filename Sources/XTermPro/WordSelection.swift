@@ -70,7 +70,7 @@ struct WordSelection {
                     hit = NSRange(location: cells.count, length: length)
                 }
                 text.append(character == "\u{0}" ? " " : character)
-                let span = (Position(col: col, row: row), Position(col: next, row: row))
+                let span = (start: Position(col: col, row: row), end: Position(col: next, row: row))
                 cells.append(contentsOf: repeatElement(span, count: length))
                 col = next
             }

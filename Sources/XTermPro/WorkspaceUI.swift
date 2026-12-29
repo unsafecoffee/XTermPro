@@ -44,13 +44,7 @@ struct WorkspaceList: View {
                             Image(systemName: "rectangle.split.2x2").font(.title2).foregroundStyle(Color.ice)
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(item.name).fontWeight(.semibold)
-                                Text(
-                                    L("\(item.tabs.count) 个标签", "\(item.tabs.count) tabs") + "   ·   "
-                                        + (item.dock != nil
-                                            ? L("停靠分屏", "Docked panes")
-                                            : item.paneFrames == nil ? item.style.label : L("自由布局", "Free layout"))
-                                        + "   ·   " + (item.screen ?? "")
-                                ).font(.caption).foregroundStyle(Color.muted)
+                                Text(summary(item)).font(.caption).foregroundStyle(Color.muted)
                                 Text(
                                     item.tabs.map { v in
                                         v.customName.nilIfEmpty ?? store.data.hosts[id: v.hostID]?.title
@@ -85,6 +79,13 @@ struct WorkspaceList: View {
             Spacer()
             Button(L("完成", "Done")) { dismiss() }.buttonStyle(IceButton())
         }
+    }
+    private func summary(_ item: Layout) -> String {
+        let tabs = L("\(item.tabs.count) 个标签", "\(item.tabs.count) tabs")
+        let style = item.dock != nil
+            ? L("停靠分屏", "Docked panes")
+            : item.paneFrames == nil ? item.style.label : L("自由布局", "Free layout")
+        return "\(tabs)   ·   \(style)   ·   \(item.screen ?? "")"
     }
     func rename(_ item: Layout) {
         guard let name = Dialog.input(L("工作区名称", "Workspace name"), item.name)?.clean.nilIfEmpty else { return }
