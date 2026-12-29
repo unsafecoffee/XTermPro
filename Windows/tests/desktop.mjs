@@ -111,8 +111,57 @@ try {
   await shot('02-local')
   assert.equal(await $('.xterm').count(), 1)
   assert.match(await $('.xterm-rows').innerText(), /desktop-ok/)
+  // Exercise the actual xterm.js key handler, Wails bridge and test PTY.
+  if (process.platform !== 'win32' && (await fs.stat('/bin/bash').catch(() => null))?.isFile()) {
+    await fs.writeFile(
+      path.join(dir, 'page-keys.rc'),
+      [
+        'PS1="xtp> "',
+        'history -c',
+        "history -s 'ss -lntp'",
+        'history -s pwd',
+        "history -s 'ss -ti | vim -'",
+        "history -s 'echo ss'",
+        `bind '"\\e[5~": history-search-backward'`,
+        `bind '"\\e[6~": history-search-forward'`,
+        '',
+      ].join('\n'),
+    )
+    const waitLine = (line) =>
+      page.waitForFunction(
+        (expected) =>
+          Array.from(document.querySelectorAll('.xterm-rows > div')).some(
+            (row) => row.textContent.replaceAll('\u00a0', ' ').trimEnd() === expected,
+          ),
+        line,
+      )
+    const home = `'${dir.replaceAll("'", "'\\''")}'`
+    await page.keyboard.type(
+      `HOME=${home} INPUTRC=/dev/null /bin/bash --noprofile --rcfile ${home}/page-keys.rc -i`,
+    )
+    await page.keyboard.press('Enter')
+    await waitLine('xtp>')
+    await page.keyboard.type('ss')
+    await waitLine('xtp> ss')
+    await page.keyboard.press('PageUp')
+    await waitLine('xtp> ss -ti | vim -')
+    await page.keyboard.press('PageUp')
+    await waitLine('xtp> ss -lntp')
+    await page.keyboard.press('PageDown')
+    await waitLine('xtp> ss -ti | vim -')
+    await page.keyboard.press('Control+e')
+    await page.keyboard.press('Control+u')
+    await waitLine('xtp>')
+    await page.keyboard.type('exit')
+    await page.keyboard.press('Enter')
+    console.log('Passed PageUp/PageDown prefix history through xterm.js and Bash')
+  }
   await page.keyboard.type('i=0; while [ "$i" -lt 2500 ]; do echo "row-$i"; i=$((i+1)); done')
   await page.keyboard.press('Enter')
+  await page.waitForFunction(() => document.querySelector('.xterm-rows').innerText.includes('row-2499'))
+  await page.keyboard.press('Shift+PageUp')
+  await page.waitForFunction(() => !document.querySelector('.xterm-rows').innerText.includes('row-2499'))
+  await page.keyboard.press('Shift+PageDown')
   await page.waitForFunction(() => document.querySelector('.xterm-rows').innerText.includes('row-2499'))
   await page.keyboard.type('echo after-load')
   await page.keyboard.press('Enter')
