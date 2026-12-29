@@ -113,7 +113,9 @@ Drag a tab along the tab bar. A blue line marks the insertion point. Drop it in 
 
 When closing an active tab, select **Remember this choice** and click **Disconnect & close** to skip future single-tab prompts on this Mac. Click **Cancel** or press `Esc` to keep the session open and leave the preference unchanged. To restore the prompt, turn on **Settings → General → Confirm before closing a single tab** and click **Done**. Closing a group, closing a window and quitting the app still follow **Confirm before closing active sessions**.
 
-To compare two shells, start in single-pane view, double-click a top tab and drag the new tab to the right edge of the terminal. The original stays on the left and the duplicate opens on the right. Drag a tab outside the window to open it in a separate window. Right-click to rename, pin, change color or close a group of tabs. Press `⌘B` for the sidebar.
+To compare two shells, start in single-pane view, double-click a top tab and drag the new tab to the right edge of the terminal. The original stays on the left and the duplicate opens on the right. Drag a tab outside the window to open it in a separate window. Right-click to rename, pin, change color or close a group of tabs.
+
+In Terminal, click **Toggle sidebar** next to the window controls or press `⌘B` to hide or show the sidebar. The XTerm Pro title sits above the search box when the sidebar is open and returns to the top bar when it is closed.
 
 ### Copy and paste
 
